@@ -355,90 +355,33 @@ const ListMessagesService = async ({
     cacheTicketMessages(companyId, ticket.id, 1, messages as any, count, hasMore).catch(() => {});
   }
 
-  // INFINITE SCROLL: Se não há mais mensagens locais e estamos em página > 1,
-  // tenta buscar mais mensagens do WhatsApp
+  // INFINITE SCROLL: Se nao ha mais mensagens locais e estamos em pagina > 1,
+  // agenda busca de mais mensagens no WhatsApp de forma ASSINCRONA — nao
+  // bloquear o GET (a pagina atual ja vai na resposta; as mensagens novas
+  // chegam a UI via eventos socket importHistory-{ticketId} + refresh)
   if (!hasMore && +pageNumber > 1 && ticket.channel === "whatsapp" && ticket.whatsappId) {
     try {
-      // Verificar se a conexão suporta sync on-demand
+      // So dispara se a conexao permite sync automatico de historico
       const whatsapp = await Whatsapp.findByPk(ticket.whatsappId, {
-        attributes: ["id", "status", "syncOnTicketOpen"]
+        attributes: ["id", "status", "syncOnTicketOpen", "channelType"]
       });
 
-      if (whatsapp?.status === "CONNECTED") {
-        logger.debug(`[ListMessages] Histórico local esgotou, buscando mais do WhatsApp para ticketId=${ticket.id}`);
+      if (whatsapp?.status === "CONNECTED" && whatsapp?.syncOnTicketOpen && whatsapp?.channelType !== "official") {
+        logger.debug(`[ListMessages] Historico local esgotou, agendando import para ticketId=${ticket.id}`);
 
-        const syncResult = await ImportContactHistoryService({
+        const { queueImportHistory } = require("./ImportHistoryQueue");
+        queueImportHistory({
           ticketId: ticket.id,
           companyId,
-          periodMonths: 0
+          periodMonths: 0,
+          downloadMedia: false,
+          requestedBy: "lazy_open"
+        }).catch((err: any) => {
+          logger.warn(`[ListMessages] Erro ao agendar import: ${err?.message}`);
         });
-
-        // Se sincronizou novas mensagens, refazer a query
-        if (syncResult.synced > 0) {
-          logger.debug(`[ListMessages] Sincronizadas ${syncResult.synced} mensagens, refazendo query`);
-
-          const { count: newCount, rows: newMessages } = await Message.findAndCountAll({
-            where: { ticketId: tickets, companyId },
-            attributes: ["id", "fromMe", "mediaUrl", "body", "mediaType", "ack", "createdAt", "ticketId", "isDeleted", "queueId", "isForwarded", "isEdited", "isPrivate", "isStarred", "companyId", "dataJson", "audioTranscription", "participant", "senderName", "wid", "contactId", "quotedMsgId"],
-            limit,
-            include: [
-              {
-                model: Contact,
-                as: "contact",
-                attributes: ["id", "name", "isGroup", "profilePicUrl", "urlPicture", "updatedAt", "companyId"],
-              },
-              {
-                model: Message,
-                attributes: ["id", "fromMe", "mediaUrl", "body", "mediaType", "companyId", "audioTranscription", "participant", "senderName"],
-                as: "quotedMsg",
-                include: [
-                  {
-                    model: Contact,
-                    as: "contact",
-                    attributes: ["id", "name", "isGroup", "profilePicUrl", "urlPicture", "updatedAt", "companyId"],
-                  }
-                ],
-                required: false
-              },
-              {
-                model: Ticket,
-                required: true,
-                attributes: ["id", "whatsappId", "queueId", "createdAt", "status"],
-                include: [
-                  {
-                    model: Queue,
-                    as: "queue",
-                    attributes: ["id", "name", "color"]
-                  }
-                ],
-              }
-            ],
-            distinct: true,
-            offset,
-            subQuery: false,
-            order: [["createdAt", "DESC"]]
-          });
-
-          if (ticket.isGroup) {
-            await enrichGroupParticipantContacts({
-              messages: newMessages as any[],
-              companyId
-            });
-          }
-
-          // Atualizar hasMore com base nos novos dados
-          hasMore = newCount > offset + newMessages.length;
-
-          return {
-            messages: newMessages.reverse(),
-            ticket,
-            count: newCount,
-            hasMore
-          };
-        }
       }
     } catch (syncError: any) {
-      // Não falhar a listagem por erro no sync
+      // Nao falhar a listagem por erro no sync
       logger.warn(`[ListMessages] Erro no sync on-demand: ${syncError?.message}`);
     }
   }

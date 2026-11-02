@@ -158,7 +158,9 @@ const CreateMessageService = async ({
 
   // Interação do contato (mensagem inbound): cancela drip sequences ativas e
   // tira o ticket da lane — fire-and-forget para não segurar a fila de mensagens.
-  if (!message.fromMe && messageData.contactId && !message.isPrivate) {
+  // Mensagens importadas (ticketImported) NÃO são interação nova — não podem
+  // cancelar drips nem marcar conversa como atendida por humano.
+  if (!messageData?.ticketImported && !message.fromMe && messageData.contactId && !message.isPrivate) {
     import("../DripSequenceService/ExitDripSequencesOnInteractionService")
       .then(({ default: exitService }) =>
         exitService({
@@ -177,7 +179,7 @@ const CreateMessageService = async ({
   // Flag waitHuman (nó "Aguardar atendente" do FlowBuilder): a primeira
   // mensagem do atendente (fromMe) marca humanSpoke — a próxima resposta
   // do cliente retoma o fluxo a partir do nó seguinte.
-  if (messageData.fromMe && !message.isPrivate) {
+  if (!messageData?.ticketImported && messageData.fromMe && !message.isPrivate) {
     try {
       const ticketWh = await Ticket.findByPk(message.ticketId, {
         attributes: ["id", "dataWebhook"]
@@ -208,8 +210,10 @@ const CreateMessageService = async ({
   }
 
   // Atualizar lastMessage do ticket (para exibir preview na lista)
-  // Não atualizar se for mensagem privada
-  if (!message.isPrivate && message.body) {
+  // Não atualizar se for mensagem privada nem importada — importadas são
+  // históricas: bumpá-las regridiria o preview e jogaria o ticket no topo
+  // da lista dezenas de vezes por importação.
+  if (!message.isPrivate && message.body && !messageData?.ticketImported) {
     await message.ticket.update({
       lastMessage: message.body,
       updatedAt: new Date()

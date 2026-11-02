@@ -450,12 +450,16 @@ export class TurboWrapper implements Partial<WASocket> {
   async fetchMessageHistory(...args: any[]): Promise<any> {
     // Usar orchestrator com feature routing (WEBJS primário)
     logger.info(`[TurboWrapper] fetchMessageHistory via orchestrator (WEBJS primário)`);
-    
-    // Extrair argumentos
+
+    // Assinatura real do Baileys: fetchMessageHistory(count, oldestMsgKey, oldestMsgTimestamp)
     const count = args[0] || 50;
-    const options = args[1];
-    const jid = args[2] || options?.jid || options?.remoteJid;
-    
+    const oldestKey = args[1];
+    const oldestTimestamp = args[2];
+
+    // O JID vem dentro da message key (remoteJid) — não no terceiro arg,
+    // que é um timestamp numérico.
+    const jid = oldestKey?.remoteJid || oldestKey?.jid || (typeof oldestKey === "string" ? oldestKey : undefined);
+
     if (jid) {
       const messages = await this.orchestrator.fetchHistory(jid, { limit: count });
       return messages;
@@ -463,7 +467,7 @@ export class TurboWrapper implements Partial<WASocket> {
 
     // Fallback para Baileys se não tem JID
     if (this.baileysSocket) {
-      return await (this.baileysSocket as any).fetchMessageHistory(...args);
+      return await (this.baileysSocket as any).fetchMessageHistory(count, oldestKey, oldestTimestamp);
     }
 
     return [];

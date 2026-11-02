@@ -44,7 +44,6 @@ import { generateWAMessageFromContent, generateWAMessageContent, proto } from "@
 import SendWhatsAppReaction from "../services/WbotServices/SendWhatsAppReaction";
 import TranscribeAudioMessageService from "../services/MessageServices/TranscribeAudioMessageService";
 import ShowMessageService, { GetWhatsAppFromMessage } from "../services/MessageServices/ShowMessageService";
-import ImportContactHistoryService from "../services/MessageServices/ImportContactHistoryService";
 import ClearTicketMessagesService from "../services/MessageServices/ClearTicketMessagesService";
 import ResyncTicketMessagesService from "../services/MessageServices/ResyncTicketMessagesService";
 import { baileysChatQueue, officialChatQueue } from "../queues";
@@ -1589,6 +1588,8 @@ export const sendMessageFlow = async (
 };
 
 // Sincronização manual de histórico de mensagens
+// Enfileira na ImportHistoryQueue (dedup por jobId import-${ticketId}) em vez de
+// rodar o import síncrono — o progresso chega via socket importHistory-${ticketId}.
 export const syncMessages = async (req: Request, res: Response): Promise<Response> => {
   const { ticketId } = req.params;
   const { companyId } = req.user;
@@ -1600,16 +1601,21 @@ export const syncMessages = async (req: Request, res: Response): Promise<Respons
       return res.status(404).json({ success: false, error: "Ticket não encontrado" });
     }
 
-    const result = await ImportContactHistoryService({
-      ticketId,
+    const { queueImportHistory } = require("../services/MessageServices/ImportHistoryQueue");
+
+    const jobId = await queueImportHistory({
+      ticketId: Number(ticketId),
       companyId,
-      periodMonths: 0
+      periodMonths: 0,
+      downloadMedia: false,
+      requestedBy: "manual_import"
     });
 
     return res.status(200).json({
-      success: !result.skipped,
-      synced: result.synced,
-      message: result.reason || `${result.synced} mensagens sincronizadas`
+      success: true,
+      started: true,
+      jobId,
+      message: "Sincronização iniciada"
     });
   } catch (error: any) {
     console.error("[syncMessages] Erro:", error);
@@ -1925,7 +1931,7 @@ export const listSharedMedia = async (req: Request, res: Response): Promise<Resp
 
 /**
  * Ressincronizar mensagens de um ticket (sem apagar histórico)
- * DELETE /messages/:ticketId/clear
+ * POST /messages/:ticketId/clear
  */
 export const clearTicketMessages = async (req: Request, res: Response): Promise<Response> => {
   const { ticketId } = req.params;
@@ -1959,7 +1965,7 @@ export const clearTicketMessages = async (req: Request, res: Response): Promise<
 };
 
 /**
- * Ressincronizar histórico do ticket usando SyncChatHistoryService
+ * Ressincronizar histórico do ticket via ImportHistoryQueue
  * POST /messages/:ticketId/resync
  * Body: { periodMonths: 0 | 1 | 3 | 6 }
  */
@@ -1967,6 +1973,15 @@ export const resyncTicketHistory = async (req: Request, res: Response): Promise<
   const { ticketId } = req.params;
   const { periodMonths = 0 } = req.body;
   const { companyId } = req.user;
+
+  // Validar período (mesmo contrato do import-history)
+  const validPeriods = [0, 1, 3, 6];
+  if (!validPeriods.includes(Number(periodMonths))) {
+    return res.status(400).json({
+      success: false,
+      error: "Período inválido. Use 0 (completo), 1, 3 ou 6 meses."
+    });
+  }
 
   try {
     // Buscar ticket validando tenant (companyId) antes de qualquer operação
@@ -1991,7 +2006,6 @@ export const resyncTicketHistory = async (req: Request, res: Response): Promise<
     const eventName = `resync-${ticketId}`;
     const namespace = `/workspace-${companyId}`;
 
-    // Emitir progresso inicial
     const emitProgress = (current: number, total: number, state: string, date?: string) => {
       io.of(namespace).emit(eventName, {
         action: "update",
@@ -1999,33 +2013,19 @@ export const resyncTicketHistory = async (req: Request, res: Response): Promise<
       });
     };
 
+    // Feedback imediato na UI; o progresso granular chega via
+    // importHistory-${ticketId} (frontend escuta os dois canais)
     emitProgress(0, -1, "FETCHING", "Buscando mensagens do WhatsApp...");
 
-    // Executar ImportContactHistoryService com forceSync em background
-    ImportContactHistoryService({
+    // Enfileirar — dedup por jobId `import-${ticketId}` na fila cobre clique
+    // duplo/retry, dispensando o antigo dedup em memória (resyncInFlight)
+    const { queueImportHistory } = require("../services/MessageServices/ImportHistoryQueue");
+    await queueImportHistory({
       ticketId: ticket.id,
       companyId,
-      periodMonths
-    }).then((result) => {
-      emitProgress(result.synced, result.synced, "COMPLETED", result.reason);
-
-      // Atualizar ticket na UI
-      io.of(namespace).emit(`company-${companyId}-ticket`, {
-        action: "update",
-        ticket
-      });
-
-      // Emitir refresh
-      setTimeout(() => {
-        io.of(namespace).emit(eventName, { action: "refresh" });
-      }, 1000);
-
-    }).catch((err: any) => {
-      console.error("[resyncTicketHistory] Erro:", err);
-      io.of(namespace).emit(eventName, {
-        action: "update",
-        status: { this: 0, all: 0, state: "ERROR", date: err?.message || "Erro desconhecido" }
-      });
+      periodMonths: Number(periodMonths),
+      downloadMedia: false,
+      requestedBy: "manual_resync"
     });
 
     return res.status(200).json({
@@ -2035,6 +2035,13 @@ export const resyncTicketHistory = async (req: Request, res: Response): Promise<
 
   } catch (error: any) {
     console.error("[resyncTicketHistory] Erro:", error);
+    try {
+      const io = getIO();
+      io.of(`/workspace-${companyId}`).emit(`resync-${ticketId}`, {
+        action: "update",
+        status: { this: 0, all: 0, state: "ERROR", date: error?.message || "Erro ao enfileirar ressincronização" }
+      });
+    } catch { }
     return res.status(500).json({ error: error.message || "Erro ao ressincronizar histórico" });
   }
 };

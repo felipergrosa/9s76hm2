@@ -26,11 +26,7 @@ import { StartWhatsAppSessionUnified as StartWhatsAppSession } from "../services
 import sanitizeWhatsapp from "../helpers/sanitizeWhatsapp";
 import DeleteBaileysService from "../services/BaileysServices/DeleteBaileysService";
 import cacheLayer from "./cache";
-import ImportWhatsAppMessageService from "../services/WhatsappService/ImportWhatsAppMessageService";
-import { add } from "date-fns";
 import moment from "moment";
-import { getTypeMessage, isValidMsg } from "../services/WbotServices/wbotMessageListener";
-import { addLogs } from "../helpers/addLogs";
 import NodeCache from 'node-cache';
 import { Store } from "./store";
 import fs from "fs";
@@ -604,6 +600,18 @@ export const removeWbot = async (
         await releaseWbotLock(whatsappId);
       }
       logger.info(`[removeWbot] Sessão ${whatsappId} removida do pool (isLogout=${isLogout})`);
+
+      // Limpar estado de history/fetch associado à sessão removida —
+      // sem isso dataMessages, handlers e fetches pendentes vazam na heap.
+      try {
+        delete dataMessages[whatsappId];
+        const { cleanupWhatsappHistoryState } = require("./messageHistoryHandler");
+        cleanupWhatsappHistoryState(whatsappId);
+        const { cleanupFetchLock } = require("./fetchHistoryMutex");
+        cleanupFetchLock(whatsappId);
+      } catch (cleanupErr: any) {
+        logger.debug(`[removeWbot] Cleanup de history state falhou para ${whatsappId}: ${cleanupErr?.message}`);
+      }
     } else if (isLogout) {
       // Pode existir lock local mesmo quando o socket falhou antes de entrar no pool.
       await releaseWbotLock(whatsappId);
@@ -614,6 +622,47 @@ export const removeWbot = async (
 };
 
 export var dataMessages: any = {};
+
+/**
+ * Insere mensagens proto no cache dataMessages com dedup por key.id e cap
+ * por conexão — evita o memory leak do unshift sem limite que existia antes.
+ * As mais recentes ficam no início do array.
+ */
+export const pushDataMessages = (
+  whatsappId: number,
+  msgs: any[],
+  cap: number = 1500
+): void => {
+  if (!whatsappId || !Array.isArray(msgs) || msgs.length === 0) return;
+
+  if (!Array.isArray(dataMessages[whatsappId])) {
+    dataMessages[whatsappId] = [];
+  }
+
+  const existing = dataMessages[whatsappId];
+  const seen = new Set<string>();
+  for (const m of existing) {
+    if (m?.key?.id) seen.add(m.key.id);
+  }
+
+  const fresh: any[] = [];
+  for (const m of msgs) {
+    const id = m?.key?.id;
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      fresh.push(m);
+    }
+  }
+
+  if (fresh.length > 0) {
+    existing.unshift(...fresh);
+  }
+
+  // Cap: manter apenas as mais recentes
+  if (existing.length > cap) {
+    existing.length = cap;
+  }
+};
 
 export const msgDB = msg();
 
@@ -818,88 +867,6 @@ export const initWASocket = async (whatsapp: Whatsapp): Promise<Session> => {
           }
         }, 60_000);
         (wsocket as any)._wbotLockRenewInterval = lockRenewInterval;
-
-        // Handler de messaging-history.set DESABILITADO - syncFullHistory agora é sob demanda
-        // O sync automático causava sobrecarga ao reconectar após dias desconectado
-        // Use o endpoint POST /whatsapp/:id/sync-full-history para sync manual organizado
-        /*
-        setTimeout(async () => {
-          const wpp = await Whatsapp.findByPk(whatsapp.id);
-          if (wpp?.importOldMessages && wpp.status === "CONNECTED") {
-            let dateOldLimit = new Date(wpp.importOldMessages).getTime();
-            let dateRecentLimit = new Date(wpp.importRecentMessages).getTime();
-
-            addLogs({
-              fileName: `preparingImportMessagesWppId${whatsapp.id}.txt`, forceNewFile: true,
-              text: `Aguardando conexão para iniciar a importação de mensagens:
-  Whatsapp nome: ${wpp.name}
-  Whatsapp Id: ${wpp.id}
-  Criação do arquivo de logs: ${moment().format("DD/MM/YYYY HH:mm:ss")}
-  Selecionado Data de inicio de importação: ${moment(dateOldLimit).format("DD/MM/YYYY HH:mm:ss")} 
-  Selecionado Data final da importação: ${moment(dateRecentLimit).format("DD/MM/YYYY HH:mm:ss")} 
-  `})
-            const statusImportMessages = new Date().getTime();
-            await wpp.update({ statusImportMessages });
-
-            wsocket.ev.on("messaging-history.set", async (messageSet: any) => {
-              logger.info(`[Import] messaging-history.set recebido para whatsappId=${whatsapp.id}`);
-              const statusImportMessages = new Date().getTime();
-              await wpp.update({ statusImportMessages });
-
-              try {
-                const { contacts: snapContacts, chats: snapChats } = messageSet || {};
-                if ((Array.isArray(snapContacts) && snapContacts.length) || (Array.isArray(snapChats) && snapChats.length)) {
-                  await createOrUpdateBaileysService({
-                    whatsappId: whatsapp.id,
-                    contacts: Array.isArray(snapContacts) ? snapContacts : undefined,
-                    chats: Array.isArray(snapChats) ? snapChats : undefined
-                  });
-                  logger.info(`[wbot] snapshot persisted`);
-                }
-              } catch (e: any) {
-                logger.warn(`[wbot] snapshot persist failed: ${e?.message}`);
-              }
-
-              const whatsappId = whatsapp.id;
-              let filteredMessages = messageSet.messages;
-              let filteredDateMessages = [];
-              filteredMessages.forEach(msg => {
-                // Baileys v7: messageTimestamp pode ser number ou Long (objeto com .low)
-                const rawTs = msg.messageTimestamp;
-                const tsSeconds = typeof rawTs === "number" ? rawTs
-                  : (rawTs?.low ?? rawTs?.toNumber?.() ?? Number(rawTs) ?? 0);
-                const timestampMsg = Math.floor(tsSeconds * 1000);
-                if (isValidMsg(msg) && dateOldLimit < timestampMsg && dateRecentLimit > timestampMsg) {
-                  filteredDateMessages.push(msg);
-                }
-              });
-
-              if (!dataMessages?.[whatsappId]) {
-                dataMessages[whatsappId] = [];
-                dataMessages[whatsappId].unshift(...filteredDateMessages);
-              } else {
-                dataMessages[whatsappId].unshift(...filteredDateMessages);
-              }
-
-              setTimeout(async () => {
-                const wpp = await Whatsapp.findByPk(whatsappId);
-                io?.of(`/workspace-${companyId}`).emit(`importMessages-${wpp.companyId}`, { action: "update", status: { this: -1, all: -1 } });
-                io?.of(`/workspace-${companyId}`).emit(`company-${companyId}-whatsappSession`, { action: "update", session: sanitizeWhatsapp(wpp) });
-              }, 500);
-
-              setTimeout(async () => {
-                const wpp = await Whatsapp.findByPk(whatsappId);
-                if (wpp?.importOldMessages) {
-                  ImportWhatsAppMessageService(wpp.id);
-                  wpp.update({ statusImportMessages: "Running" });
-                }
-                io?.of(`/workspace-${companyId}`).emit(`company-${companyId}-whatsappSession`, { action: "update", session: sanitizeWhatsapp(wpp) });
-              }, 1000 * 45);
-            });
-          }
-        }, 2500);
-        */
-        // FIM DO CÓDIGO COMENTADO - sync automático desabilitado
 
         wsocket.ev.on(
           "connection.update",
@@ -1538,8 +1505,8 @@ export const initWASocket = async (whatsapp: Whatsapp): Promise<Session> => {
 
 
         // Handler geral: extrai labels de messaging-history.set e atualiza caches/persistência
+        const { upsertLabel, addChatLabelAssociation, getChatLabelIds } = require("../libs/labelCache");
         try {
-          const { upsertLabel, addChatLabelAssociation, getChatLabelIds } = require("../libs/labelCache");
           // Redundância: capturar labels.edit aqui também para garantir inventário
           (wsocket.ev as any).on("labels.edit", (payload: any) => {
             try {
@@ -1586,10 +1553,23 @@ export const initWASocket = async (whatsapp: Whatsapp): Promise<Session> => {
             }
           });
 
-          // Handler centralizado de messaging-history.set
-          // Este handler processa todos os eventos de history sync e distribui para handlers registrados
+        } catch (e: any) {
+          logger.warn(`[wbot] failed to register label handlers: ${e?.message}`);
+        }
+
+        // Handler centralizado de messaging-history.set — registrado em try
+        // próprio para que uma falha no labelCache não impeça o fluxo de fetch.
+        try {
           wsocket.ev.on("messaging-history.set", async (messageSet: any) => {
             await handleMessagingHistorySet(messageSet, whatsapp.id, whatsapp.companyId);
+
+            // Alimentar o cache dataMessages (bounded) com o que o WhatsApp
+            // enviar — reaproveitado pela Fase 1 do import por ticket.
+            try {
+              if (Array.isArray(messageSet?.messages) && messageSet.messages.length > 0) {
+                pushDataMessages(whatsapp.id, messageSet.messages, 1500);
+              }
+            } catch { }
           });
 
           // Novo evento do rc10: sinaliza conclusão ou pausa por tipo de sync

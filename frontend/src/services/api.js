@@ -30,8 +30,9 @@ api.interceptors.response.use(
 			return Promise.reject(error);
 		}
 		
-		// Retry apenas para erros de rede (não para 4xx/5xx)
-		const shouldRetry = !error.response && error.code !== 'ECONNABORTED';
+		// Retry apenas para erros de rede (não para 4xx/5xx) e apenas em GET —
+		// reexecutar POST não-idempotente (resync, import-history, sync) duplicaria jobs
+		const shouldRetry = !error.response && error.code !== 'ECONNABORTED' && config.method === 'get';
 		if (shouldRetry) {
 			config.__isRetry = true;
 			return api(config);

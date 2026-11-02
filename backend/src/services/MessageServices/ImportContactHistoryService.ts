@@ -2,17 +2,13 @@ import Ticket from "../../models/Ticket";
 import Message from "../../models/Message";
 import Whatsapp from "../../models/Whatsapp";
 import Contact from "../../models/Contact";
-import { dataMessages, getWbotOrRecover, getWbotIsReconnecting } from "../../libs/wbot";
+import { dataMessages, getWbotOrRecover, getWbotIsReconnecting, pushDataMessages } from "../../libs/wbot";
 import { getIO } from "../../libs/socket";
 import logger from "../../utils/logger";
 import { getBodyMessage } from "../WbotServices/wbotMessageListener";
-import { downloadMediaMessage, proto, jidNormalizedUser, WASocket } from "@whiskeysockets/baileys";
+import { proto, jidNormalizedUser, WASocket } from "@whiskeysockets/baileys";
 import { Op } from "sequelize";
-import path from "path";
-import fs from "fs";
-import { promisify } from "util";
 import CreateMessageService from "./CreateMessageService";
-import { invalidateTicketMessagesCache } from "./MessageCacheService";
 import {
   registerHistoryHandler,
   unregisterHistoryHandler,
@@ -24,8 +20,10 @@ import { acquireFetchLock } from "../../libs/fetchHistoryMutex";
 import { discoverChatJid } from "../../helpers/DiscoverChatJid";
 import { getCachedJid, setCachedJid } from "../../cache/ChatJidCache";
 import { downloadMediaFromMessage, hasMedia } from "../../helpers/DownloadMediaMessage";
+import { getBaileysTimestamp } from "../../helpers/BaileysTimestampHelper";
 
-const writeFileAsync = promisify(fs.writeFile);
+// Cap de mensagens proto mantidas em memória por conexão (anti-leak)
+const DATA_MESSAGES_CAP = 1500;
 
 const extractFetchedMessages = (payload: any): any[] => {
     if (!payload) {
@@ -99,8 +97,6 @@ const extractFetchedMessages = (payload: any): any[] => {
     return [];
 };
 
-const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
-
 const getSessionJidVariants = (wbot: any): string[] => {
     const variants = new Set<string>();
     const sessionJid = wbot?.user?.id;
@@ -166,75 +162,6 @@ const chooseMainHistoryJid = (possibleJids: Set<string>, ticket: any, wbot: any)
     }
 
     return allJids[0];
-};
-
-const getSessionCachedMessages = async (
-    wbot: any,
-    whatsappId: number,
-    jid: string,
-    anchorKey?: any,
-    limit: number = 250
-): Promise<any[]> => {
-    const cacheMessages = (dataMessages[whatsappId] || []).filter((msg: any) => msg?.key?.remoteJid === jid);
-
-    let storeMessages: any[] = [];
-    try {
-        if (typeof wbot?.store?.loadMessages === "function") {
-            const cursor = anchorKey?.id
-                ? ({ before: { ...anchorKey, remoteJid: jid } } as any)
-                : undefined;
-            storeMessages = await wbot.store.loadMessages(jid, limit, cursor, undefined);
-        } else if (Array.isArray(wbot?.store?.messages?.[jid]?.array)) {
-            const storeArray = wbot.store.messages[jid].array;
-            if (anchorKey?.id) {
-                const anchorIndex = storeArray.findIndex((msg: any) => msg?.key?.id === anchorKey.id);
-                if (anchorIndex > 0) {
-                    const startIndex = Math.max(0, anchorIndex - limit);
-                    storeMessages = storeArray.slice(startIndex, anchorIndex);
-                } else {
-                    storeMessages = storeArray.slice(-limit);
-                }
-            } else {
-                storeMessages = storeArray.slice(-limit);
-            }
-        }
-    } catch (error) {
-        logger.debug(`[ImportHistory] Falha ao ler store para jid=${jid}: ${(error as Error)?.message}`);
-    }
-
-    const merged = [...cacheMessages, ...storeMessages];
-    return deduplicateAndSort(merged).filter((msg: any) => msg?.key?.remoteJid === jid);
-};
-
-const waitForSessionHistory = async (
-    wbot: any,
-    whatsappId: number,
-    jid: string,
-    anchorKey: any,
-    baselineIds: Set<string>,
-    timeoutMs: number = 5000,
-    intervalMs: number = 1000
-): Promise<any[]> => {
-    const maxAttempts = Math.max(1, Math.ceil(timeoutMs / intervalMs));
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (attempt > 1) {
-            await sleep(intervalMs);
-        }
-
-        const cachedMessages = await getSessionCachedMessages(wbot, whatsappId, jid, anchorKey);
-        const newMessages = cachedMessages.filter((msg: any) => {
-            const messageId = msg?.key?.id;
-            return messageId && !baselineIds.has(messageId);
-        });
-
-        if (newMessages.length > 0) {
-            logger.info(`[ImportHistory] Histórico encontrado no cache/store da sessão para jid=${jid}: ${newMessages.length} mensagens (tentativa ${attempt}/${maxAttempts})`);
-            return newMessages;
-        }
-    }
-
-    return [];
 };
 
 /**
@@ -321,7 +248,7 @@ const isImportableMessage = (msg: proto.IWebMessageInfo): boolean => {
         "buttonsMessage", "buttonsResponseMessage",
         "listMessage", "listResponseMessage",
         "templateMessage", "templateButtonReplyMessage",
-        "editedMessage", "protocolMessage",
+        "editedMessage",
         "orderMessage", "paymentInviteMessage",
         "productMessage",
         "imageWithCaptionMessage",
@@ -342,9 +269,34 @@ function deduplicateAndSort(array: any[]): any[] {
         }
     }
     return Array.from(seen.values()).sort((a, b) =>
-        (Number(a.messageTimestamp) || 0) - (Number(b.messageTimestamp) || 0)
+        getBaileysTimestamp(a.messageTimestamp) - getBaileysTimestamp(b.messageTimestamp)
     );
 }
+
+/**
+ * Mapeia o tipo proto do Baileys para o mediaType interno usado pelo frontend.
+ * Mensagens de mídia SEM download ainda precisam do tipo correto para a UI
+ * renderizar o placeholder certo (e não uma "imagem" quebrada).
+ */
+const mapProtoTypeToMediaType = (protoType: string, msg?: proto.IWebMessageInfo): string => {
+    switch (protoType) {
+        case "imageMessage": return "image";
+        case "videoMessage":
+        case "ptvMessage": return "video";
+        case "audioMessage": {
+            const audio = (msg?.message as any)?.audioMessage;
+            return audio?.ptt ? "ptt" : "audio";
+        }
+        case "documentMessage":
+        case "documentWithCaptionMessage": return "application";
+        case "stickerMessage": return "sticker";
+        case "locationMessage":
+        case "liveLocationMessage": return "locationMessage";
+        case "contactMessage":
+        case "contactsArrayMessage": return "contactMessage";
+        default: return protoType || "chat";
+    }
+};
 
 // ============================================================
 //  Interfaces
@@ -396,6 +348,16 @@ const ImportContactHistoryService = async ({
         });
     };
 
+    // Emite estado ERROR para que a UI (modal/barra) não fique presa em FETCHING
+    // quando o import é pulado por validação — a barra do ticket é limpa pelo
+    // refresh enviado alguns segundos depois.
+    const emitSkipped = (reason: string) => {
+        emitProgress(0, 1, "ERROR", reason);
+        setTimeout(() => {
+            io.of(namespace).emit(eventName, { action: "refresh" });
+        }, 6000);
+    };
+
     try {
         // 1. Buscar ticket com informações necessárias (validação de tenant)
         const ticket = await Ticket.findOne({
@@ -408,27 +370,43 @@ const ImportContactHistoryService = async ({
 
         if (!ticket) {
             logger.error(`[ImportHistory] Ticket não encontrado: ${ticketId}`);
+            emitSkipped("Ticket não encontrado");
             return { synced: 0, skipped: true, reason: "Ticket não encontrado" };
         }
 
         if (!ticket.whatsapp) {
             logger.error(`[ImportHistory] Conexão WhatsApp não encontrada para ticket: ${ticketId}`);
+            emitSkipped("Conexão WhatsApp não encontrada");
             return { synced: 0, skipped: true, reason: "Conexão WhatsApp não encontrada" };
         }
 
         if ((ticket.whatsapp as any)?.channelType === "official") {
             logger.info(`[ImportHistory] Pulando ticket ${ticketId}: conexão API Oficial não possui histórico via Baileys/Wbot.`);
+            emitSkipped("Histórico não suportado para API Oficial");
             return { synced: 0, skipped: true, reason: "Histórico não suportado para API Oficial" };
         }
 
         if (ticket.channel !== "whatsapp") {
+            emitSkipped("Canal não suportado para importação");
             return { synced: 0, skipped: true, reason: "Canal não suportado para importação" };
         }
 
         const whatsappId = ticket.whatsappId;
 
+        // Multi-instância: se o lock da sessão pertence a outro processo,
+        // adiar para o reaper/fila rotearem o job ao dono real.
+        if (typeof whatsappId === "number") {
+            const { getWbotLockOwner, getCurrentInstanceId } = require("../../libs/wbotMutex");
+            const ownerId = await getWbotLockOwner(whatsappId).catch(() => null);
+            if (ownerId && ownerId !== getCurrentInstanceId()) {
+                logger.info(`[ImportHistory] Sessão de whatsappId=${whatsappId} pertence a outra instância (${ownerId}). Adiando ticket ${ticketId}.`);
+                return { synced: 0, skipped: true, reason: "SESSION_NOT_OWNED" };
+            }
+        }
+
         if (typeof whatsappId === "number" && getWbotIsReconnecting(whatsappId)) {
             logger.warn(`[ImportHistory] Sessão em reconexão para whatsappId=${whatsappId}. Adiando importação do ticket ${ticketId}.`);
+            emitSkipped("Sessão em reconexão — tente novamente em instantes");
             return { synced: 0, skipped: true, reason: "SESSION_RECONNECTING" };
         }
 
@@ -439,10 +417,12 @@ const ImportContactHistoryService = async ({
             wbot = await getWbotOrRecover(whatsappId, 30000) as WASocket;
             if (!wbot) {
                 logger.warn(`[ImportHistory] Sessão não recuperada após 30s para whatsappId=${whatsappId}`);
+                emitSkipped("Sessão WhatsApp indisponível");
                 return { synced: 0, skipped: true, reason: "SESSION_NOT_READY" };
             }
         } catch (err: any) {
             logger.error(`[ImportHistory] Wbot não disponível: ${err.message}`);
+            emitSkipped("Conexão WhatsApp não inicializada");
             if (String(err?.message || "").includes("ERR_WAPP_NOT_INITIALIZED")) {
                 return { synced: 0, skipped: true, reason: "SESSION_NOT_READY" };
             }
@@ -451,6 +431,7 @@ const ImportContactHistoryService = async ({
 
         if (!isSocketAlive(wbot, whatsappId)) {
             logger.warn(`[ImportHistory] Socket instável para whatsappId=${whatsappId}. Adiando importação do ticket ${ticketId}.`);
+            emitSkipped("Sessão instável — tente novamente em instantes");
             return { synced: 0, skipped: true, reason: "SESSION_UNSTABLE" };
         }
 
@@ -555,17 +536,17 @@ const ImportContactHistoryService = async ({
             const wbotAny = wbot as any;
             if (typeof wbotAny.fetchMessageHistory === "function") {
                 // 1. Definir mensagem âncora (a partir da qual buscaremos para trás)
-                // Se tiver mensagem no banco, usa a mais antiga. Se não, usa "agora".
+                // Se tiver mensagem no banco, usa a mais antiga VÁLIDA (com key
+                // no dataJson). Notas privadas/deletadas não servem de âncora.
                 const mainHistoryJid = chooseMainHistoryJid(possibleJids, ticket, wbot);
                 let oldestKey: any = {
                     remoteJid: mainHistoryJid,
-                    id: "",
-                    fromMe: true // tanto faz para âncora inicial se não tiver ID?
+                    fromMe: true
                 };
                 let oldestTimestamp = Math.floor(Date.now() / 1000);
 
                 const oldestInDb = await Message.findOne({
-                    where: { ticketId, companyId },
+                    where: { ticketId, companyId, isPrivate: false, isDeleted: false, dataJson: { [Op.ne]: null } },
                     order: [["createdAt", "ASC"]]
                 });
 
@@ -576,12 +557,12 @@ const ImportContactHistoryService = async ({
                 if (oldestInDb && oldestInDb.dataJson) {
                     try {
                         const parsed = JSON.parse(oldestInDb.dataJson);
-                        if (parsed.key) {
+                        if (parsed.key?.id) {
                             oldestKey = parsed.key;
                             if (!possibleJids.has(oldestKey.remoteJid) && mainHistoryJid) {
                                 oldestKey.remoteJid = mainHistoryJid;
                             }
-                            oldestTimestamp = Number(parsed.messageTimestamp) || oldestTimestamp;
+                            oldestTimestamp = getBaileysTimestamp(parsed.messageTimestamp) || oldestTimestamp;
                             logger.info(`[ImportHistory] Usando mensagem DB como âncora: ${oldestKey.id} (${oldestTimestamp})`);
                         }
                     } catch { }
@@ -591,6 +572,8 @@ const ImportContactHistoryService = async ({
                 const mainJid = chooseMainHistoryJid(possibleJids, ticket, wbot) || oldestKey.remoteJid;
                 oldestKey.remoteJid = mainJid;
 
+                let fetchSessionError: string | null = null;
+
                 try {
                     emitProgress(0, -1, "FETCHING", "Solicitando histórico ao WhatsApp...");
                     
@@ -598,7 +581,7 @@ const ImportContactHistoryService = async ({
                         allMessages.push(...msgs);
                     };
                     
-                    registerHistoryHandler(mainJid, tempHandler);
+                    registerHistoryHandler(whatsappId, mainJid, tempHandler);
 
                     // =====================================================================
                     // PROTEÇÃO: Mutex por whatsappId + Rate Limiting
@@ -613,14 +596,12 @@ const ImportContactHistoryService = async ({
                         // CRÍTICO: Verificar se socket está vivo antes de chamar fetchMessageHistory
                         if (!isSocketAlive(wbot, whatsappId)) {
                             logger.warn(`[ImportHistory] Socket não está vivo para whatsappId=${whatsappId}, abortando fetch`);
+                            fetchSessionError = "SESSION_UNSTABLE";
                             throw new Error("Socket not alive");
                         }
 
-                        const baselineMessages = await getSessionCachedMessages(wbotAny, whatsappId, mainJid, oldestKey);
-                        const baselineIds = new Set(baselineMessages.map((msg: any) => msg?.key?.id).filter(Boolean));
-
-                        activeFetchId = registerFetchRequest(mainJid);
-                        const fetchPromise = startFetchRequest(activeFetchId, mainJid, 30000); // 30s timeout real após lock
+                        activeFetchId = registerFetchRequest(whatsappId, mainJid);
+                        const fetchPromise = startFetchRequest(activeFetchId, whatsappId, mainJid, 30000); // 30s timeout real após lock
                         
                         // Disparar o fetch - buscar 200 mensagens em vez de 50
                         const fetchResponse = await wbotAny.fetchMessageHistory(200, oldestKey, oldestTimestamp)
@@ -629,21 +610,23 @@ const ImportContactHistoryService = async ({
                                 throw err;
                             });
 
-                        if (fetchResponse !== undefined && fetchResponse !== null) {
-                            const responseInfo = typeof fetchResponse === "string"
-                                ? `requestId=${fetchResponse}`
-                                : Array.isArray(fetchResponse)
-                                    ? `array_len=${fetchResponse.length}`
-                                    : `type=${typeof fetchResponse} keys=[${Object.keys(fetchResponse).join(",")}]`;
-                            logger.info(`[ImportHistory] fetchMessageHistory ack recebido: ${responseInfo}`);
-                        }
-
-                        const storeMessages = await waitForSessionHistory(wbotAny, whatsappId, mainJid, oldestKey, baselineIds, 5000, 1000);
-                        if (storeMessages.length > 0) {
-                            allMessages = storeMessages;
+                        if (Array.isArray(fetchResponse)) {
+                            // Turbo/orchestrator pode retornar as mensagens
+                            // diretamente — consumir sem depender do evento.
+                            cancelFetchRequest(activeFetchId);
+                            activeFetchId = null;
+                            allMessages.push(...extractFetchedMessages(fetchResponse));
+                            logger.info(`[ImportHistory] fetchMessageHistory retornou array direto: ${fetchResponse.length} mensagens`);
                         } else {
+                            if (fetchResponse !== undefined && fetchResponse !== null) {
+                                const responseInfo = typeof fetchResponse === "string"
+                                    ? `requestId=${fetchResponse}`
+                                    : `type=${typeof fetchResponse} keys=[${Object.keys(fetchResponse).join(",")}]`;
+                                logger.info(`[ImportHistory] fetchMessageHistory ack recebido: ${responseInfo}`);
+                            }
+
                             const result = await fetchPromise;
-                            allMessages = result.messages;
+                            allMessages.push(...result.messages);
                         }
                         
                         // Repassar dedup
@@ -653,15 +636,13 @@ const ImportContactHistoryService = async ({
 
                         logger.info(`[ImportHistory] Recuperado via API: ${allMessages.length} mensagens.`);
 
-                        // Opcional: Popular o cache dataMessages com o que veio
-                        if (!dataMessages[whatsappId]) dataMessages[whatsappId] = [];
-                        dataMessages[whatsappId].unshift(...allMessages);
+                        // Popular o cache dataMessages com dedup + cap
+                        pushDataMessages(whatsappId, allMessages, DATA_MESSAGES_CAP);
 
                     } catch (fetchErr: any) {
                         logger.warn(`[ImportHistory] Erro na Fase 2: ${fetchErr}`);
-                        
-                        // Se foi erro de rate limit, propagar
-                        if (fetchErr?.message?.includes('Rate limit')) {
+
+                        if (fetchSessionError) {
                             throw fetchErr;
                         }
                         
@@ -673,35 +654,34 @@ const ImportContactHistoryService = async ({
                             // Verificar se socket ainda está vivo antes do retry
                             if (!isSocketAlive(wbot, whatsappId)) {
                                 logger.warn(`[ImportHistory] Socket morreu durante espera de retry, abortando`);
+                                fetchSessionError = "SESSION_UNSTABLE";
                                 throw new Error("Socket not alive during retry");
                             }
 
-                            const retryBaselineMessages = await getSessionCachedMessages(wbotAny, whatsappId, mainJid, oldestKey);
-                            const retryBaselineIds = new Set(retryBaselineMessages.map((msg: any) => msg?.key?.id).filter(Boolean));
-
                             if (activeFetchId) {
                                 cancelFetchRequest(activeFetchId);
+                                activeFetchId = null;
                             }
                             
-                            activeFetchId = registerFetchRequest(mainJid);
-                            const retryPromise = startFetchRequest(activeFetchId, mainJid, 30000);
+                            activeFetchId = registerFetchRequest(whatsappId, mainJid);
+                            const retryPromise = startFetchRequest(activeFetchId, whatsappId, mainJid, 30000);
                             const retryResponse = await wbotAny.fetchMessageHistory(200, oldestKey, oldestTimestamp);
 
-                            if (retryResponse !== undefined && retryResponse !== null) {
-                                const retryInfo = typeof retryResponse === "string"
-                                    ? `requestId=${retryResponse}`
-                                    : Array.isArray(retryResponse)
-                                        ? `array_len=${retryResponse.length}`
-                                        : `type=${typeof retryResponse} keys=[${Object.keys(retryResponse).join(",")}]`;
-                                logger.info(`[ImportHistory] Retry fetchMessageHistory ack recebido: ${retryInfo}`);
-                            }
-
-                            const retryStoreMessages = await waitForSessionHistory(wbotAny, whatsappId, mainJid, oldestKey, retryBaselineIds, 5000, 1000);
-                            if (retryStoreMessages.length > 0) {
-                                allMessages = retryStoreMessages;
+                            if (Array.isArray(retryResponse)) {
+                                cancelFetchRequest(activeFetchId);
+                                activeFetchId = null;
+                                allMessages.push(...extractFetchedMessages(retryResponse));
+                                logger.info(`[ImportHistory] Retry retornou array direto: ${retryResponse.length} mensagens`);
                             } else {
+                                if (retryResponse !== undefined && retryResponse !== null) {
+                                    const retryInfo = typeof retryResponse === "string"
+                                        ? `requestId=${retryResponse}`
+                                        : `type=${typeof retryResponse} keys=[${Object.keys(retryResponse).join(",")}]`;
+                                    logger.info(`[ImportHistory] Retry fetchMessageHistory ack recebido: ${retryInfo}`);
+                                }
+
                                 const retryResult = await retryPromise;
-                                allMessages = retryResult.messages;
+                                allMessages.push(...retryResult.messages);
                             }
                             
                             const uniqueFetched = deduplicateAndSort(allMessages);
@@ -710,11 +690,13 @@ const ImportContactHistoryService = async ({
                             
                             logger.info(`[ImportHistory] Retry bem-sucedido: ${allMessages.length} mensagens`);
                             
-                            if (!dataMessages[whatsappId]) dataMessages[whatsappId] = [];
-                            dataMessages[whatsappId].unshift(...allMessages);
+                            pushDataMessages(whatsappId, allMessages, DATA_MESSAGES_CAP);
                             
                         } catch (retryErr: any) {
                             logger.warn(`[ImportHistory] Retry falhou: ${retryErr}`);
+                            if (fetchSessionError) {
+                                throw retryErr;
+                            }
                         }
                     } finally {
                         // Liberar lock SEMPRE
@@ -722,7 +704,7 @@ const ImportContactHistoryService = async ({
                             releaseLock();
                         }
                         
-                        unregisterHistoryHandler(mainJid, tempHandler);
+                        unregisterHistoryHandler(whatsappId, mainJid, tempHandler);
                         if (activeFetchId) {
                             cancelFetchRequest(activeFetchId);
                         }
@@ -730,9 +712,33 @@ const ImportContactHistoryService = async ({
 
                 } catch (err: any) {
                     logger.warn(`[ImportHistory] Erro geral na Fase 2: ${err}`);
+
+                    // Sessão caiu no meio do fetch → sinalizar para a fila adiar
+                    // em vez de reportar "nenhuma mensagem" enganosamente.
+                    if (fetchSessionError) {
+                        emitSkipped("Sessão instável — tente novamente em instantes");
+                        return { synced: 0, skipped: true, reason: fetchSessionError };
+                    }
                 }
             } else {
                 logger.warn("[ImportHistory] fetchMessageHistory não disponível nesta versão do Baileys.");
+            }
+        }
+
+        // ============================================================
+        //  PÓS-FILTRO: garantir que só mensagens do JID alvo e dentro do
+        //  período sigam para importação (protege contra chunks errantes
+        //  do WhatsApp e honra o filtro de período também na Fase 2)
+        // ============================================================
+        if (allMessages.length > 0) {
+            const beforeFilter = allMessages.length;
+            allMessages = allMessages.filter((msg: any) => {
+                if (!possibleJids.has(msg?.key?.remoteJid)) return false;
+                if (cutoffTimestamp && getBaileysTimestamp(msg.messageTimestamp) < cutoffTimestamp) return false;
+                return true;
+            });
+            if (beforeFilter !== allMessages.length) {
+                logger.info(`[ImportHistory] Pós-filtro JID+período removeu ${beforeFilter - allMessages.length} mensagens estranhas`);
             }
         }
 
@@ -801,12 +807,8 @@ const ImportContactHistoryService = async ({
                 const messageType = getMessageType(msg);
                 const messageBody = getBodyMessage(msg) || "";
 
-                // Timestamp
-                const timestamp = msg.messageTimestamp
-                    ? (typeof msg.messageTimestamp === "object" && msg.messageTimestamp.low
-                        ? msg.messageTimestamp.low
-                        : Number(msg.messageTimestamp))
-                    : Math.floor(Date.now() / 1000);
+                // Timestamp (Long do protobuf tratado pelo helper)
+                const timestamp = getBaileysTimestamp(msg.messageTimestamp);
 
                 const originalDate = new Date(timestamp * 1000);
 
@@ -822,7 +824,8 @@ const ImportContactHistoryService = async ({
                             message: msg,
                             companyId,
                             contactId: ticket.contactId,
-                            ticketId: Number(ticketId)
+                            ticketId: Number(ticketId),
+                            wbot
                         });
                         
                         if (downloadResult.success && downloadResult.mediaUrl) {
@@ -847,15 +850,17 @@ const ImportContactHistoryService = async ({
                     contactId: ticket.contactId, // SEMPRE usar ticket.contactId (nunca undefined)
                     body: messageBody || (mediaUrl ? "Mídia" : ""),
                     fromMe: msg.key.fromMe || false,
-                    mediaType: mediaUrl ? finalMediaType : (messageBody ? "chat" : messageType),
+                    // mediaType segue a convenção interna do frontend — mídia sem
+                    // download mantém o tipo certo para renderizar placeholder
+                    mediaType: mediaUrl ? finalMediaType : mapProtoTypeToMediaType(messageType, msg),
                     mediaUrl,
                     read: true,
                     ack: msg.status || 0,
                     remoteJid: msg.key.remoteJid || ticket.contact?.remoteJid,
                     participant: msg.key.participant || null,
+                    senderName: (msg as any).pushName || null,
                     dataJson: JSON.stringify(msg),
                     ticketImported: true,
-                    timestamp: timestamp * 1000,
                     createdAt: originalDate,
                     updatedAt: originalDate,
                     companyId
@@ -870,11 +875,7 @@ const ImportContactHistoryService = async ({
 
             // Emitir progresso a cada 10 mensagens ou na última
             if (processedCount % 10 === 0 || processedCount === totalImport) {
-                const msgTs = msg.messageTimestamp
-                    ? Number(typeof msg.messageTimestamp === "object" && msg.messageTimestamp.low
-                        ? msg.messageTimestamp.low
-                        : msg.messageTimestamp) * 1000
-                    : Date.now();
+                const msgTs = getBaileysTimestamp(msg.messageTimestamp) * 1000;
 
                 emitProgress(
                     processedCount,

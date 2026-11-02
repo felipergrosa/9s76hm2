@@ -54,7 +54,6 @@ import { toast } from "react-toastify";
 import useCompanySettings from "../../hooks/useSettings/companySettings";
 import ShowTicketLogModal from "../ShowTicketLogModal";
 import { useTheme } from "@material-ui/styles";
-import ImportHistoryModal from "../ImportHistoryModal";
 import ClearConversationDialog from "../ClearConversationDialog";
 import TriggerFlowModal from "../TriggerFlowModal";
 

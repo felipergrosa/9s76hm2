@@ -1,4 +1,4 @@
-import { Mutex } from 'async-mutex';
+import { Mutex, MutexInterface, withTimeout } from 'async-mutex';
 import logger from '../utils/logger';
 
 /**
@@ -9,12 +9,13 @@ import logger from '../utils/logger';
  * 
  * Solução:
  * 1. Mutex por whatsappId - Serializa fetches da mesma conexão
- * 2. Rate limiting - 5s entre fetches da mesma conexão
+ * 2. Rate limiting - aguarda o cooldown de 5s DENTRO do mutex em vez de falhar
  * 3. Permite fetches paralelos de conexões diferentes
+ * 4. Timeout na aquisição do mutex — evita request presa para sempre
  */
 
 // Mutex por whatsappId
-const fetchMutexes = new Map<number, Mutex>();
+const fetchMutexes = new Map<number, MutexInterface>();
 
 // Rate limiting: último timestamp de fetch por whatsappId
 const lastFetchTime = new Map<number, number>();
@@ -23,32 +24,28 @@ const lastFetchTime = new Map<number, number>();
 const FETCH_COOLDOWN_MS = 5000; // 5 segundos entre fetches da mesma conexão
 const MUTEX_TIMEOUT_MS = 60000; // 1 minuto timeout no mutex
 
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 /**
- * Obtém ou cria o Mutex para um whatsappId
+ * Obtém ou cria o Mutex para um whatsappId.
+ * O mutex é embrulhado com timeout: um detentor travado não segura a fila
+ * de adquirentes para sempre.
  */
-function getFetchMutex(whatsappId: number): Mutex {
+function getFetchMutex(whatsappId: number): MutexInterface {
   if (!fetchMutexes.has(whatsappId)) {
-    fetchMutexes.set(whatsappId, new Mutex());
+    fetchMutexes.set(whatsappId, withTimeout(new Mutex(), MUTEX_TIMEOUT_MS));
     logger.debug(`[FetchMutex] Mutex criado para whatsappId=${whatsappId}`);
   }
   return fetchMutexes.get(whatsappId)!;
 }
 
 /**
- * Verifica se pode fazer fetch (rate limiting)
+ * Tempo restante de cooldown para a próxima chamada de fetch (0 = liberado)
  */
-function canFetch(whatsappId: number): boolean {
+function cooldownRemainingMs(whatsappId: number): number {
   const last = lastFetchTime.get(whatsappId) || 0;
-  const now = Date.now();
-  const elapsed = now - last;
-  
-  if (elapsed < FETCH_COOLDOWN_MS) {
-    const remaining = Math.ceil((FETCH_COOLDOWN_MS - elapsed) / 1000);
-    logger.info(`[FetchMutex] Rate limit ativo para whatsappId=${whatsappId}, aguardar ${remaining}s`);
-    return false;
-  }
-  
-  return true;
+  const remaining = FETCH_COOLDOWN_MS - (Date.now() - last);
+  return Math.max(0, remaining);
 }
 
 /**
@@ -63,7 +60,10 @@ function updateFetchTime(whatsappId: number): void {
  * 
  * Retorna uma função de release que DEVE ser chamada no finally
  * 
- * @throws Error se rate limit estiver ativo
+ * Comportamento: dentro do mutex, aguarda o restante do cooldown (≤5s) em
+ * vez de falhar — jobs subsequentes simplesmente esperam a vez.
+ * 
+ * @throws Error se o mutex não for adquirido em MUTEX_TIMEOUT_MS
  */
 export const acquireFetchLock = async (whatsappId: number, caller: string = 'unknown'): Promise<() => void> => {
   const mutex = getFetchMutex(whatsappId);
@@ -77,20 +77,24 @@ export const acquireFetchLock = async (whatsappId: number, caller: string = 'unk
     release = await mutex.acquire();
   } catch (err: any) {
     logger.error(`[FetchMutex] Erro ao adquirir mutex para whatsappId=${whatsappId}: ${err?.message}`);
-    throw new Error(`Não foi possível adquirir lock para buscar histórico: ${err?.message}`);
+    throw new Error(`Timeout ao aguardar lock para buscar histórico`);
   }
   
-  // DEPOIS: Verificar rate limiting (agora seguro pois estamos dentro do mutex)
-  if (!canFetch(whatsappId)) {
-    const last = lastFetchTime.get(whatsappId) || 0;
-    const elapsed = Date.now() - last;
-    const remaining = Math.ceil((FETCH_COOLDOWN_MS - elapsed) / 1000);
-    release(); // Liberar imediatamente se não pode fetch
-    throw new Error(`Rate limit ativo. Aguarde ${remaining}s antes de buscar histórico novamente.`);
-  }
+  try {
+    // DEPOIS: Aguardar cooldown dentro do mutex (agora seguro pois estamos
+    // dentro dele) — substitui o antigo comportamento de falhar com "Rate limit"
+    const remaining = cooldownRemainingMs(whatsappId);
+    if (remaining > 0) {
+      logger.info(`[FetchMutex] ${caller} aguardando cooldown de ${Math.ceil(remaining / 1000)}s para whatsappId=${whatsappId}`);
+      await sleep(remaining);
+    }
   
-  // Atualizar timestamp ANTES de liberar o mutex
-  updateFetchTime(whatsappId);
+    // Atualizar timestamp ANTES de liberar o mutex
+    updateFetchTime(whatsappId);
+  } catch (err: any) {
+    release();
+    throw err;
+  }
   
   logger.info(`[FetchMutex] ${caller} adquiriu lock para whatsappId=${whatsappId}`);
   
@@ -125,6 +129,15 @@ export const executeFetchWithLock = async <T>(
   } finally {
     releaseLock();
   }
+};
+
+/**
+ * Limpa o estado de mutex/rate-limit de uma sessão (chamado no removeWbot)
+ */
+export const cleanupFetchLock = (whatsappId: number): void => {
+  fetchMutexes.delete(whatsappId);
+  lastFetchTime.delete(whatsappId);
+  logger.debug(`[FetchMutex] Estado limpo para whatsappId=${whatsappId}`);
 };
 
 /**

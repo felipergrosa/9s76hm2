@@ -1,7 +1,7 @@
 
 import React, { useState, useCallback, useContext, useEffect, useMemo } from "react";
 import { toast } from "react-toastify";
-import { add, format, parseISO } from "date-fns";
+import { format, parseISO } from "date-fns";
 
 import Menu from "@material-ui/core/Menu";
 import MenuItem from "@material-ui/core/MenuItem";
@@ -499,7 +499,6 @@ const Connections = () => {
   const itemVariant = reducedMotion ? bentoItemReduced : bentoItem;
 
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState(false);
-  const [, setStatusImport] = useState([]);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [selectedWhatsApp, setSelectedWhatsApp] = useState(null);
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
@@ -563,24 +562,41 @@ const Connections = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Progresso do sync-full-history por conexão (emitido pelo backend em
+  // `sync-progress-${whatsappId}`) — mantém o botão travado até o fim real
   useEffect(() => {
-    // Handler nomeado para permitir remocao correta do listener no cleanup
-    const onImportMessages = (data) => {
-      if (data.action === "refresh") {
-        setStatusImport([]);
-        history.go(0);
-      }
-      if (data.action === "update") {
-        setStatusImport(data.status);
-      }
-    };
+    if (!socket?.on || !whatsApps?.length) return;
 
-    socket.on(`importMessages-${user.companyId}`, onImportMessages);
+    const handlers = [];
+
+    whatsApps.forEach((w) => {
+      const eventName = `sync-progress-${w.id}`;
+      const onSyncProgress = (data) => {
+        const progress = data?.progress;
+        if (!progress) return;
+
+        if (progress.status === "syncing" || progress.status === "preparing") {
+          setSyncingById(prev => ({ ...prev, [w.id]: true }));
+        } else if (progress.status === "completed") {
+          setSyncingById(prev => ({ ...prev, [w.id]: false }));
+          toast.success(
+            `Sincronização concluída: ${progress.processedTickets || 0}/${progress.totalTickets || 0} conversas processadas`
+          );
+        } else if (progress.status === "error") {
+          setSyncingById(prev => ({ ...prev, [w.id]: false }));
+          toast.error(`Erro na sincronização: ${progress.error || "desconhecido"}`);
+        }
+      };
+
+      socket.on(eventName, onSyncProgress);
+      handlers.push([eventName, onSyncProgress]);
+    });
 
     return () => {
-      socket.off(`importMessages-${user.companyId}`, onImportMessages);
+      handlers.forEach(([eventName, handler]) => socket.off(eventName, handler));
     };
-  }, [socket, user.companyId, history]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [socket, whatsApps.length]);
 
   const handleStartWhatsAppSession = async (whatsAppId) => {
     if (!whatsAppId) {
@@ -681,14 +697,6 @@ const Connections = () => {
         whatsAppId: whatsAppId,
       });
     }
-    if (action === "closedImported") {
-      setConfirmModalInfo({
-        action: action,
-        title: i18n.t("connections.confirmationModal.closedImportedTitle"),
-        message: i18n.t("connections.confirmationModal.closedImportedMessage"),
-        whatsAppId: whatsAppId,
-      });
-    }
     setConfirmModalOpen(true);
   };
 
@@ -746,13 +754,14 @@ const Connections = () => {
       
       toast.success(data.message || "Sincronização iniciada");
     } catch (err) {
+      setSyncingById(prev => ({ ...prev, [whatsAppId]: false }));
       toastError(err);
-    } finally {
-      // Libera após 5 segundos para evitar cliques duplicados
-      setTimeout(() => {
-        setSyncingById(prev => ({ ...prev, [whatsAppId]: false }));
-      }, 5000);
     }
+    // O botão é liberado pelo evento sync-progress-* (completed/error).
+    // Safety: se o evento nunca chegar, libera após 10 min.
+    setTimeout(() => {
+      setSyncingById(prev => ({ ...prev, [whatsAppId]: false }));
+    }, 10 * 60 * 1000);
   };
 
   const handleSubmitConfirmationModal = async () => {
@@ -771,67 +780,7 @@ const Connections = () => {
     if (confirmModalInfo.action === "delete") {
       await deleteConnectionById(confirmModalInfo.whatsAppId);
     }
-    if (confirmModalInfo.action === "closedImported") {
-      try {
-        await api.post(`/closedimported/${confirmModalInfo.whatsAppId}`);
-        toast.success(i18n.t("connections.toasts.closedimported"));
-      } catch (err) {
-        // 403 = sem permissão connections.update (admin)
-        // Silencia o erro
-        if (err?.response?.status !== 403) {
-          toastError(err);
-        }
-      }
-    }
-
     setConfirmModalInfo(confirmationModalInitialState);
-  };
-
-
-  const renderImportButton = (whatsApp) => {
-    if (whatsApp?.statusImportMessages === "renderButtonCloseTickets") {
-      return (
-        <Tooltip title={i18n.t("connections.buttons.closedImported")}>
-          <span>
-            <IconButton
-              size="small"
-              color="primary"
-              onClick={() => {
-                handleOpenConfirmationModal("closedImported", whatsApp.id);
-              }}
-            >
-              <CheckIcon size={18} />
-            </IconButton>
-          </span>
-        </Tooltip>
-      );
-    }
-
-    if (whatsApp?.importOldMessages) {
-      let isTimeStamp = !isNaN(
-        new Date(Math.floor(whatsApp?.statusImportMessages)).getTime()
-      );
-
-      if (isTimeStamp) {
-        const ultimoStatus = new Date(
-          Math.floor(whatsApp?.statusImportMessages)
-        ).getTime();
-        const dataLimite = +add(ultimoStatus, { seconds: +35 }).getTime();
-        if (dataLimite > new Date().getTime()) {
-          return (
-            <>
-              <Tooltip title={i18n.t("connections.buttons.preparing")}>
-                <span>
-                  <IconButton size="small" disabled>
-                    <CircularProgress size={18} className={classes.buttonProgress} />
-                  </IconButton>
-                </span>
-              </Tooltip>
-            </>
-          );
-        }
-      }
-    }
   };
 
   // Gera/recupera o token público da conexão webchat e copia a URL /webchat/:token
@@ -958,8 +907,6 @@ const Connections = () => {
                   </IconButton>
                 </span>
               </Tooltip>
-
-              {renderImportButton(whatsApp)}
             </>
           )}
         {whatsApp.status === "OPENING" && (

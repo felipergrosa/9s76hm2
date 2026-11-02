@@ -59,7 +59,6 @@ import ColorModeContext from "./themeContext";
 import { getBackendUrl } from "../config";
 import useVersion from "../hooks/useVersion";
 import pkg from "../../package.json";
-import ImportProgressBar from "../components/ImportProgressBar";
 
 // import { SocketContext } from "../context/Socket/SocketContext";
 
@@ -390,8 +389,7 @@ const LoggedInLayout = ({ children, themeToggle }) => {
     const savedVolume = localStorage.getItem("volume");
     return savedVolume !== null ? parseFloat(savedVolume) : 1;
   });
-  const [statusImport, setStatusImport] = useState(null);
-  const [hideImport, setHideImport] = useState(false);
+
 
   const { dateToClient } = useDate();
   const [profileUrl, setProfileUrl] = useState(null);
@@ -484,31 +482,6 @@ const LoggedInLayout = ({ children, themeToggle }) => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [socket]);
-
-  // Listener para progresso de importação de mensagens
-  useEffect(() => {
-    if (!socket || typeof socket.on !== 'function' || !user?.companyId) return;
-
-    const handleImportMessages = (data) => {
-      if (data.action === "refresh") {
-        setStatusImport(null);
-        setHideImport(false); // Reset para a próxima importação aparecer
-      }
-      if (data.action === "update") {
-        setStatusImport(data.status);
-        // Se for o início, garante que aparece
-        if (data.status?.state === "PREPARING") {
-          setHideImport(false);
-        }
-      }
-    };
-
-    socket.on(`importMessages-${user.companyId}`, handleImportMessages);
-
-    return () => {
-      socket.off(`importMessages-${user.companyId}`, handleImportMessages);
-    };
-  }, [socket, user?.companyId]);
 
   const handleMenu = (event) => {
     setAnchorEl(event.currentTarget);
@@ -741,14 +714,6 @@ const LoggedInLayout = ({ children, themeToggle }) => {
           </div>
         </Toolbar>
       </AppBar>
-      {/* Barra de progresso flutuante para importação de mensagens */}
-      {!hideImport && statusImport && statusImport.all > 0 && (
-        <ImportProgressBar
-          statusImport={statusImport}
-          onClose={() => setHideImport(true)}
-        />
-      )}
-
       <main className={clsx(classes.content, drawerOpen ? classes.contentShift : classes.contentShiftClose)}>
         <div className={classes.appBarSpacer} />
 

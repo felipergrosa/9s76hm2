@@ -12,10 +12,12 @@ export const debugImportHistory = async (req: Request, res: Response): Promise<R
     const { companyId } = req.user;
 
     try {
-        // Buscar ticket
-        const ticket = await Ticket.findByPk(ticketId, {
+        // Buscar ticket (tenant + include do contato usado abaixo)
+        const ticket = await Ticket.findOne({
+            where: { id: ticketId, companyId },
             include: [
-                { model: Message, as: "messages", limit: 5, order: [["createdAt", "DESC"]] }
+                { model: Message, as: "messages", limit: 5, order: [["createdAt", "DESC"]] },
+                "contact"
             ]
         });
 
@@ -104,7 +106,10 @@ export const debugChatModify = async (req: Request, res: Response): Promise<Resp
     const { companyId } = req.user;
 
     try {
-        const ticket = await Ticket.findByPk(ticketId);
+        const ticket = await Ticket.findOne({
+            where: { id: ticketId, companyId },
+            include: ["contact"]
+        });
         if (!ticket) {
             return res.status(404).json({ error: "Ticket não encontrado" });
         }

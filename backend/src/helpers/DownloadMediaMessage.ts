@@ -12,7 +12,25 @@ interface DownloadMediaParams {
   companyId: number;
   contactId: number;
   ticketId: number;
+  wbot?: any; // opcional — permite reupload real de mídia com mediaKey expirada
 }
+
+/**
+ * Desembrulha wrappers de mensagem (ephemeral, viewOnce, docWithCaption)
+ * para acessar a mídia real encapsulada.
+ */
+const unwrapMediaMessage = (msg: any): any => {
+  let content = msg;
+  for (let i = 0; i < 3 && content; i++) {
+    if (content.ephemeralMessage?.message) { content = content.ephemeralMessage.message; continue; }
+    if (content.viewOnceMessage?.message) { content = content.viewOnceMessage.message; continue; }
+    if (content.viewOnceMessageV2?.message) { content = content.viewOnceMessageV2.message; continue; }
+    if (content.viewOnceMessageV2Extension?.message) { content = content.viewOnceMessageV2Extension.message; continue; }
+    if (content.documentWithCaptionMessage?.message) { content = content.documentWithCaptionMessage.message; continue; }
+    break;
+  }
+  return content;
+};
 
 interface DownloadResult {
   success: boolean;
@@ -30,11 +48,12 @@ export const downloadMediaFromMessage = async ({
   message,
   companyId,
   contactId,
-  ticketId
+  ticketId,
+  wbot
 }: DownloadMediaParams): Promise<DownloadResult> => {
   try {
-    // Verificar se mensagem tem mídia
-    const msg = message.message;
+    // Verificar se mensagem tem mídia (desembrulhando wrappers)
+    const msg = unwrapMediaMessage(message.message);
     if (!msg) {
       return { success: false, error: "Mensagem sem conteúdo" };
     }
@@ -75,7 +94,11 @@ export const downloadMediaFromMessage = async ({
       {},
       {
         logger: logger as any,
-        reuploadRequest: () => Promise.resolve({} as any)
+        // mediaKey expirada em histórico antigo exige reupload real via socket;
+        // sem wbot cai no stub anterior (download falha com erro tratado).
+        reuploadRequest: typeof wbot?.updateMediaMessage === "function"
+          ? (m: any) => wbot.updateMediaMessage(m)
+          : () => Promise.resolve({} as any)
       }
     );
 
@@ -104,8 +127,10 @@ export const downloadMediaFromMessage = async ({
     const filePath = path.join(companyDir, fileName);
     await writeFileAsync(filePath, buffer);
 
-    // Gerar URL pública
-    const mediaUrl = `/public/company${companyId}/${fileName}`;
+    // IMPORTANTE: persistir apenas o nome do arquivo — o getter de mediaUrl
+    // do model Message monta o path completo (/public/company{id}/...).
+    // Gravar o path inteiro aqui gerava URL duplicada e mídia 404.
+    const mediaUrl = fileName;
 
     logger.info(
       `[DownloadMedia] Mídia salva com sucesso: ${mediaUrl} ` +
@@ -195,7 +220,7 @@ const getExtensionFromMimetype = (mimetype: string): string => {
  * Verifica se uma mensagem contém mídia
  */
 export const hasMedia = (message: proto.IWebMessageInfo): boolean => {
-  const msg = message.message;
+  const msg = unwrapMediaMessage(message.message);
   if (!msg) return false;
 
   return !!(
@@ -211,7 +236,7 @@ export const hasMedia = (message: proto.IWebMessageInfo): boolean => {
  * Retorna o tipo de mídia de uma mensagem
  */
 export const getMediaType = (message: proto.IWebMessageInfo): string | null => {
-  const msg = message.message;
+  const msg = unwrapMediaMessage(message.message);
   if (!msg) return null;
 
   if (msg.imageMessage) return "image";

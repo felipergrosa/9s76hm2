@@ -156,7 +156,6 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
     provider: "beta",
     expiresTicket: 0,
     allowGroup: false,
-    enableImportMessage: false,
     groupAsTicket: "disabled",
     timeUseBotQueues: '0',
     timeSendQueue: '0',
@@ -169,14 +168,10 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
     whenExpiresTicket: 0,
     timeCreateNewTicket: 0,
     greetingMediaAttachment: "",
-    importRecentMessages: "",
-    importOldMessages: "",
-    importOldMessagesGroups: "",
     integrationId: "",
     collectiveVacationEnd: "",
     collectiveVacationStart: "",
     collectiveVacationMessage: "",
-    queueIdImportMessages: null,
     channelType: initialChannelType || "baileys",
     wabaPhoneNumberId: "",
     wabaAccessToken: "",
@@ -207,11 +202,6 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
   const [selectedQueueIds, setSelectedQueueIds] = useState([]);
   const [queues, setQueues] = useState([]);
   const [tab, setTab] = useState("general");
-  const [enableImportMessage, setEnableImportMessage] = useState(false);
-  const [closedTicketsPostImported, setClosedTicketsPostImported] = useState(false);
-  const [importOldMessagesGroups, setImportOldMessagesGroups] = useState(false);
-  const [importOldMessages, setImportOldMessages] = useState(moment().add(-1, "days").format("YYYY-MM-DDTHH:mm"));
-  const [importRecentMessages, setImportRecentMessages] = useState(moment().add(-1, "minutes").format("YYYY-MM-DDTHH:mm"));
   const [syncOnTicketOpen, setSyncOnTicketOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -275,16 +265,20 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
       try {
         const { data } = await api.get(`/whatsapp/${whatsAppId}`);
         setWhatsApp(prev => ({ ...prev, ...data }));
-        
+
         // Carregar filas associadas
         if (data.WhatsappQueue) {
           setSelectedQueueIds(data.WhatsappQueue.map(wq => wq.queueId));
         }
-        
+
         // Carregar schedules se existirem
         if (data.schedules) {
           setSchedules(data.schedules);
         }
+
+        // Hidratar syncOnTicketOpen — sem isso, qualquer edição da
+        // conexão zerava silenciosamente a flag
+        setSyncOnTicketOpen(!!data.syncOnTicketOpen);
       } catch (err) {
         toastError(err);
       }
@@ -469,10 +463,6 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
       flowIdNotPhrase: flowIdNotPhrase ? flowIdNotPhrase : null,
       integrationId: selectedIntegration ? selectedIntegration : null,
       queueIds: selectedQueueIds,
-      importOldMessages: enableImportMessage ? importOldMessages : null,
-      importRecentMessages: enableImportMessage ? importRecentMessages : null,
-      importOldMessagesGroups: importOldMessagesGroups ? importOldMessagesGroups : null,
-      closedTicketsPostImported: closedTicketsPostImported ? closedTicketsPostImported : null,
       syncOnTicketOpen: syncOnTicketOpen,
       token: autoToken ? autoToken : null, schedules,
       promptId: selectedPrompt ? selectedPrompt : null,
@@ -497,15 +487,6 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
     try {
       let savedWhatsAppId = whatsAppId;
       if (whatsAppId) {
-        if (whatsAppId && enableImportMessage && whatsApp?.status === "CONNECTED") {
-          try {
-            setWhatsApp({ ...whatsApp, status: "qrcode" });
-            await api.delete(`/whatsappsession/${whatsApp.id}`);
-          } catch (err) {
-            toastError(err);
-          }
-        }
-
         await api.put(`/whatsapp/${whatsAppId}`, whatsappData);
         if (attachment != null) {
           const formData = new FormData();
@@ -577,7 +558,6 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
   const handleClose = () => {
     onClose();
     setWhatsApp(initialState);
-    setEnableImportMessage(false);
     // inputFileRef.current.value = null
     setAttachment(null)
     setAttachmentName("")
@@ -599,10 +579,6 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
     setAttachment(null)
     setAttachmentName(null)
   }
-
-  const handleEnableImportMessage = (e) => {
-    setEnableImportMessage(e.target.checked);
-  };
 
   return (
     <div className={classes.root}>
@@ -997,63 +973,6 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
 
                         <div className={classes.importMessage}>
                           <div className={classes.multFieldLine}>
-                            <FormControlLabel
-                              style={{ marginRight: 7, color: "gray" }}
-                              label={i18n.t("whatsappModal.form.importOldMessagesEnable")}
-                              labelPlacement="end"
-                              control={
-                                <Switch
-                                  size="medium"
-                                  checked={enableImportMessage}
-                                  onChange={handleEnableImportMessage}
-                                  name="importOldMessagesEnable"
-                                  color="primary"
-                                />
-                              }
-                            />
-
-                            {enableImportMessage ? (
-                              <>
-                                <FormControlLabel
-                                  style={{ marginRight: 7, color: "gray" }}
-                                  label={i18n.t(
-                                    "whatsappModal.form.importOldMessagesGroups"
-                                  )}
-                                  labelPlacement="end"
-                                  control={
-                                    <Switch
-                                      size="medium"
-                                      checked={importOldMessagesGroups}
-                                      onChange={(e) =>
-                                        setImportOldMessagesGroups(e.target.checked)
-                                      }
-                                      name="importOldMessagesGroups"
-                                      color="primary"
-                                    />
-                                  }
-                                />
-
-                                <FormControlLabel
-                                  style={{ marginRight: 7, color: "gray" }}
-                                  label={i18n.t(
-                                    "whatsappModal.form.closedTicketsPostImported"
-                                  )}
-                                  labelPlacement="end"
-                                  control={
-                                    <Switch
-                                      size="medium"
-                                      checked={closedTicketsPostImported}
-                                      onChange={(e) =>
-                                        setClosedTicketsPostImported(e.target.checked)
-                                      }
-                                      name="closedTicketsPostImported"
-                                      color="primary"
-                                    />
-                                  }
-                                />
-                              </>
-                            ) : null}
-
                             {/* Toggle Sync ao abrir ticket */}
                             <FormControlLabel
                               style={{ marginRight: 7, color: "gray" }}
@@ -1072,114 +991,7 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
                               }
                             />
                           </div>
-
-                          {enableImportMessage ? (
-                            <Grid style={{ marginTop: 18 }} container spacing={1}>
-                              <Grid item xs={6}>
-                                <Field
-                                  fullWidth
-                                  as={TextField}
-                                  label={i18n.t("whatsappModal.form.importOldMessages")}
-                                  type="datetime-local"
-                                  name="importOldMessages"
-                                  inputProps={{
-                                    max: moment()
-                                      .add(0, "minutes")
-                                      .format("YYYY-MM-DDTHH:mm"),
-                                    min: moment()
-                                      .add(-2, "years")
-                                      .format("YYYY-MM-DDTHH:mm"),
-                                  }}
-                                  InputLabelProps={{
-                                    shrink: true,
-                                  }}
-                                  error={
-                                    touched.importOldMessages &&
-                                    Boolean(errors.importOldMessages)
-                                  }
-                                  helperText={
-                                    touched.importOldMessages && errors.importOldMessages
-                                  }
-                                  variant="outlined"
-                                  value={moment(importOldMessages).format(
-                                    "YYYY-MM-DDTHH:mm"
-                                  )}
-                                  onChange={(e) => {
-                                    setImportOldMessages(e.target.value);
-                                  }}
-                                />
-                              </Grid>
-                              <Grid item xs={6}>
-                                <Field
-                                  fullWidth
-                                  as={TextField}
-                                  label={i18n.t("whatsappModal.form.importRecentMessages")}
-                                  type="datetime-local"
-                                  name="importRecentMessages"
-                                  inputProps={{
-                                    max: moment()
-                                      .add(0, "minutes")
-                                      .format("YYYY-MM-DDTHH:mm"),
-                                    min: moment(importOldMessages).format(
-                                      "YYYY-MM-DDTHH:mm"
-                                    ),
-                                  }}
-                                  InputLabelProps={{
-                                    shrink: true,
-                                  }}
-                                  error={
-                                    touched.importRecentMessages &&
-                                    Boolean(errors.importRecentMessages)
-                                  }
-                                  helperText={
-                                    touched.importRecentMessages && errors.importRecentMessages
-                                  }
-                                  variant="outlined"
-                                  value={moment(importRecentMessages).format(
-                                    "YYYY-MM-DDTHH:mm"
-                                  )}
-                                  onChange={(e) => {
-                                    setImportRecentMessages(e.target.value);
-                                  }}
-                                />
-                              </Grid>
-                              <Grid xs={12} md={12} xl={12} item>
-                                <FormControl
-                                  variant="outlined"
-                                  margin="dense"
-                                  className={classes.FormControl}
-                                  fullWidth
-                                >
-                                  <InputLabel id="queueIdImportMessages-selection-label">
-                                    {i18n.t("whatsappModal.form.queueIdImportMessages")}
-                                  </InputLabel>
-                                  <Field
-                                    as={Select}
-                                    name="queueIdImportMessages"
-                                    id="queueIdImportMessages"
-                                    value={values.queueIdImportMessages || "0"}
-                                    required={enableImportMessage}
-                                    label={i18n.t("whatsappModal.form.queueIdImportMessages")}
-                                    placeholder={i18n.t("whatsappModal.form.queueIdImportMessages")}
-                                    labelId="queueIdImportMessages-selection-label"
-                                  >
-                                    <MenuItem value={0}>&nbsp;</MenuItem>
-                                    {queues.map(queue => (
-                                      <MenuItem key={queue.id} value={queue.id}>
-                                        {queue.name}
-                                      </MenuItem>
-                                    ))}
-                                  </Field>
-                                </FormControl>
-                              </Grid>
-                            </Grid>
-                          ) : null}
                         </div>
-                        {enableImportMessage && (
-                          <span style={{ color: "red" }}>
-                            {i18n.t("whatsappModal.form.importAlert")}
-                          </span>
-                        )}
 
                         {/* TOKEN */}
                         <Box display="flex" alignItems="center">

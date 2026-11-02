@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useContext } from "react";
 import {
     Dialog,
     DialogTitle,
@@ -18,7 +18,7 @@ import api from "../../services/api";
 import toastError from "../../errors/toastError";
 import { toast } from "react-toastify";
 import { useTheme } from "@material-ui/core/styles";
-import useAuth from "../../hooks/useAuth.js/index.js";
+import { AuthContext } from "../../context/Auth/AuthContext";
 
 const useStyles = makeStyles((theme) => ({
     dialogPaper: {
@@ -65,69 +65,65 @@ const useStyles = makeStyles((theme) => ({
 const ClearConversationDialog = ({ open, onClose, ticketId, onCleared }) => {
     const classes = useStyles();
     const theme = useTheme();
-    const { user } = useAuth();
+    const { user, socket } = useContext(AuthContext);
     const [loading, setLoading] = useState(false);
     const [periodMonths, setPeriodMonths] = useState(0);
     const [progress, setProgress] = useState({ current: 0, total: 0, state: "", date: "" });
 
-    // Escutar eventos de progresso da ressincronização via Socket
+    // Escutar eventos de progresso via Socket nos DOIS canais do fluxo:
+    // `resync-${ticketId}` (estados do endpoint) e `importHistory-${ticketId}`
+    // (progresso granular emitido pelo service de importação)
     useEffect(() => {
-        if (!open || !user?.companyId || !ticketId) return;
+        if (!open || !user?.companyId || !ticketId || !socket?.on) return;
 
-        import("../../services/SocketWorker").then(({ default: SocketWorker }) => {
-            const socketWorker = SocketWorker(user.companyId, user.id);
-            const eventName = `resync-${ticketId}`;
+        const resyncEvent = `resync-${ticketId}`;
+        const importEvent = `importHistory-${ticketId}`;
 
-            const handleResyncUpdate = (data) => {
-                console.log(`[ResyncDialog] Evento recebido:`, data);
+        const handleResyncUpdate = (data) => {
+            if (data.action === "resync_started") return;
 
-                if (data.action === "update") {
-                    const state = data.status?.state || "";
-                    const current = data.status?.this || 0;
-                    const total = data.status?.all || 0;
+            if (data.action === "update") {
+                const state = data.status?.state || "";
+                const current = data.status?.this || 0;
+                const total = data.status?.all || 0;
 
-                    setProgress({
-                        current,
-                        total,
-                        state,
-                        date: data.status?.date || ""
-                    });
+                setProgress({
+                    current,
+                    total,
+                    state,
+                    date: data.status?.date || ""
+                });
 
-                    if (state === "COMPLETED") {
-                        setLoading(false);
-                        if (current > 0) {
-                            toast.success(`Ressincronização concluída! ${current} mensagens sincronizadas.`);
-                        } else {
-                            toast.info("Nenhuma mensagem nova encontrada.");
-                        }
-                        window.dispatchEvent(new CustomEvent("refreshMessages"));
-                        setTimeout(() => {
-                            onClose();
-                            setProgress({ current: 0, total: 0, state: "", date: "" });
-                        }, 2500);
-                    } else if (state === "ERROR") {
-                        setLoading(false);
-                        toast.error(data.status?.date || "Erro ao ressincronizar histórico.");
-                        setProgress({ current: 0, total: 0, state: "ERROR", date: data.status?.date || "" });
+                if (state === "COMPLETED") {
+                    setLoading(false);
+                    if (current > 0) {
+                        toast.success(`Ressincronização concluída! ${current} mensagens sincronizadas.`);
+                    } else {
+                        toast.info("Nenhuma mensagem nova encontrada.");
                     }
-                } else if (data.action === "refresh") {
                     window.dispatchEvent(new CustomEvent("refreshMessages"));
+                    setTimeout(() => {
+                        onClose();
+                        setProgress({ current: 0, total: 0, state: "", date: "" });
+                    }, 2500);
+                } else if (state === "ERROR") {
+                    setLoading(false);
+                    toast.error(data.status?.date || "Erro ao ressincronizar histórico.");
+                    setProgress({ current: 0, total: 0, state: "ERROR", date: data.status?.date || "" });
                 }
-            };
-
-            if (socketWorker.socket) {
-                socketWorker.socket.on(eventName, handleResyncUpdate);
+            } else if (data.action === "refresh") {
+                window.dispatchEvent(new CustomEvent("refreshMessages"));
             }
+        };
 
-            return () => {
-                if (socketWorker.socket) {
-                    socketWorker.socket.off(eventName, handleResyncUpdate);
-                }
-            };
-        }).catch(err => {
-            console.error("[ResyncDialog] Erro ao importar SocketWorker:", err);
-        });
-    }, [open, user, ticketId, onClose]);
+        socket.on(resyncEvent, handleResyncUpdate);
+        socket.on(importEvent, handleResyncUpdate);
+
+        return () => {
+            socket.off(resyncEvent, handleResyncUpdate);
+            socket.off(importEvent, handleResyncUpdate);
+        };
+    }, [open, user?.companyId, ticketId, socket, onClose]);
 
     // Safety timeout: se o socket nunca emitir COMPLETED/ERROR, desligar loading após 90s
     useEffect(() => {

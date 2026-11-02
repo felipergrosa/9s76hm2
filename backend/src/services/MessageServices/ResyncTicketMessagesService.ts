@@ -73,7 +73,9 @@ const ResyncTicketMessagesService = async ({
 
     // Emitir evento de início para UI
     const io = getIO();
-    io.of(`/workspace-${companyId}`).emit(`ticket-${ticketId}-resync`, {
+    // Canal unificado `resync-${ticketId}` — o frontend escuta este nome
+    // (o evento `ticket-${ticketId}-resync` era órfão e nunca consumido)
+    io.of(`/workspace-${companyId}`).emit(`resync-${ticketId}`, {
       action: "resync_started",
       ticketId,
       existing,
