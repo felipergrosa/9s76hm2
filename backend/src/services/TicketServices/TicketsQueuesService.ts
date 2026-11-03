@@ -7,6 +7,8 @@ import Contact from "../../models/Contact";
 import Queue from "../../models/Queue";
 
 import { intersection } from "lodash";
+import GetUserPersonalTagContactIds from "../../helpers/GetUserPersonalTagContactIds";
+import { hasPermissionAsync } from "../../helpers/PermissionAdapter";
 
 interface Request {
   dateStart: string;
@@ -110,11 +112,40 @@ const TicketsQueuesService = async ({
     };
   }
 
-  if (profile === "user") {
+  // Visibilidade de tickets de outros usuários: somente visão ampla
+  // (admin/super/tickets.view-all-users), supervisor em modo "exclude"
+  // (todos exceto os excluídos) ou supervisor "include" (gerenciados).
+  // Antes: qualquer profile != "user" recebia TODOS os tickets da empresa
+  // e o filtro por usuário era feito apenas no frontend.
+  const user = await User.findByPk(userId);
+  const walletResult = await GetUserPersonalTagContactIds(+userId, +companyId);
+  const canViewAllUsers =
+    profile === "admin" ||
+    user?.super === true ||
+    (user ? await hasPermissionAsync(user, "tickets.view-all-users") : false);
+  const isExcludeSupervisor =
+    walletResult.supervisorViewMode === "exclude" &&
+    (walletResult.excludedUserIds?.length ?? 0) > 0;
+
+  if (isExcludeSupervisor) {
     whereCondition = {
       ...whereCondition,
-      userId
-    }
+      [Op.or]: [
+        { userId: { [Op.notIn]: walletResult.excludedUserIds } },
+        { userId: +userId },
+        { userId: null }
+      ]
+    } as any;
+  } else if (!canViewAllUsers) {
+    const managedUserIds = walletResult.managedUserIds || [];
+    whereCondition = {
+      ...whereCondition,
+      [Op.or]: [
+        { userId: +userId },
+        { userId: null },
+        ...(managedUserIds.length > 0 ? [{ userId: { [Op.in]: managedUserIds } }] : [])
+      ]
+    } as any;
   }
 
   if (dateStart && dateEnd) {

@@ -71,6 +71,13 @@ const TicketsQueuesService = async ({
     user.allTicket === "enable" ||
     (await hasPermissionAsync(user, "tickets.view-all"));
 
+  // Visão ampla: admin/super (showAll) OU permissão tickets.view-all-users
+  // (flag legada allUserChat ou Role/ACL). Sem ela, tickets atribuídos a
+  // outros usuários não podem aparecer no painel — independente do status.
+  const canViewAllUsers =
+    showAll === "true" ||
+    (await hasPermissionAsync(user, "tickets.view-all-users"));
+
   if (isExistsQueues) {
     let allowedQueueIds = userQueues.map(q => q.queueId);
 
@@ -78,11 +85,11 @@ const TicketsQueuesService = async ({
     if (queuesIds && queuesIds.length > 0) {
       const filteredIds = queuesIds
         .map(id => +id)
-        .filter(id => allowedQueueIds.includes(id) || showAll === "true");
+        .filter(id => allowedQueueIds.includes(id) || canViewAllUsers);
       allowedQueueIds = filteredIds;
     }
 
-    if (showAll === "true") {
+    if (canViewAllUsers) {
       if (allowedQueueIds.length > 0) {
         // Admin filtrando por filas específicas
         whereCondition.queueId = {
@@ -112,7 +119,7 @@ const TicketsQueuesService = async ({
   // Status "campaign" é tratado em query separada: disparos de campanha
   // criam um ticket por contato e acumulam aos milhares — trazer todos
   // travava o carregamento do painel. Buscamos só os mais recentes.
-  const activeStatuses = isLGPDEnabled && showAll === "true"
+  const activeStatuses = isLGPDEnabled && canViewAllUsers
     ? ["open", "pending", "lgpd"]
     : ["open", "pending"];
 
@@ -177,27 +184,35 @@ const TicketsQueuesService = async ({
         }
       ]
     } as any;
-  } else if (showAll !== "true" && !isExcludeSupervisor) {
+  } else if (!canViewAllUsers && !isExcludeSupervisor) {
     // FALLBACK: Se não tem restrição de carteira e NÃO é admin (showAll!=true),
-    // aplica restrição padrão de usuário: ver apenas os seus ou os sem dono (pendentes)
+    // aplica restrição padrão de usuário: ver apenas os seus, os sem dono
+    // (pendentes) e os dos supervisionados (modo include) — antes o fallback
+    // ignorava managedUserIds e escondia tickets dos gerenciados.
+    const managedUserIds = walletResult.managedUserIds || [];
     whereCondition = {
       [Op.and]: [
         whereCondition,
         {
           [Op.or]: [
             { userId: +userId },
-            { userId: null }
+            { userId: null },
+            ...(managedUserIds.length > 0
+              ? [{ userId: { [Op.in]: managedUserIds.map((id: any) => Number(id)) } }]
+              : [])
           ]
         }
       ]
     } as any;
   }
 
-  // REGRA PRINCIPAL: Ticket em atendimento (open/group com userId) só pode ser visto pelo atendente
-  // OU por supervisores que gerenciam esse atendente (modo "include"), OU por admin/superadmin (showAll)
-  // Se showAll=true (admin/superadmin) ou supervisor em modo exclude,
-  // não aplica restrição de userId na regra principal
-  if (showAll !== "true" && !isExcludeSupervisor) {
+  // REGRA PRINCIPAL: Ticket atribuído a outro usuário só pode ser visto pelo
+  // atendente, por supervisores que gerenciam esse atendente (modo "include"),
+  // OU por quem tem visão ampla (admin/superadmin/tickets.view-all-users).
+  // Ticket de outro usuário NÃO pode aparecer em nenhum status — antes o escape
+  // "status ∉ [open,group]" deixava pendentes/LGPD de outros atendentes vazarem
+  // para a lane deles no /moments (ex.: contato na carteira do solicitante).
+  if (!canViewAllUsers && !isExcludeSupervisor) {
     // Usar walletResult que já tem a lógica correta de supervisorViewMode
     const supervisorViewMode = walletResult.supervisorViewMode || "include";
     const managedUserIds = walletResult.managedUserIds || [];
@@ -205,8 +220,7 @@ const TicketsQueuesService = async ({
 
     let userOrConditions: any[] = [
       { userId: +userId }, // Meus tickets (sempre vejo os meus)
-      { userId: null }, // Tickets sem atribuição (pendentes)
-      { status: { [Op.notIn]: ["open", "group"] } } // Tickets fechados/outros (qualquer um pode ver)
+      { userId: null } // Tickets sem atribuição (pendentes)
     ];
 
     // Se for supervisor no modo "include", também vê tickets dos supervisionados
