@@ -69,14 +69,14 @@ const useStyles = makeStyles(theme => ({
 }));
 
 const ScheduleSchema = Yup.object().shape({
-	body: Yup.string()
-		.min(5, "Mensagem muito curta")
-		.required("Obrigatório"),
+	// body opcional no schema: para conexão API Oficial o envio é por template
+	// aprovado — validação manual em handleSaveSchedule cobre os dois casos.
+	body: Yup.string(),
 	contactId: Yup.number().required("Obrigatório"),
 	sendAt: Yup.string().required("Obrigatório")
 });
 
-const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, reload }) => {
+const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, reload, initialSendAt }) => {
 	const classes = useStyles();
 	const history = useHistory();
 	const { user, socket } = useContext(AuthContext);
@@ -86,7 +86,9 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 	const initialState = {
 		body: "",
 		contactId: "",
-		sendAt: moment().add(1, 'hour').format('YYYY-MM-DDTHH:mm'),
+		sendAt: initialSendAt
+			? moment(initialSendAt).format('YYYY-MM-DDTHH:mm')
+			: moment().add(1, 'hour').format('YYYY-MM-DDTHH:mm'),
 		sentAt: "",
 		openTicket: "enabled",
 		ticketUserId: "",
@@ -96,7 +98,9 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 		valorIntervalo: 0,
 		enviarQuantasVezes: 1,
 		tipoDias: 4,
-		assinar: false
+		assinar: false,
+		timezone: "America/Sao_Paulo",
+		recurrenceRule: ""
 	};
 
 	const initialContact = {
@@ -125,11 +129,38 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 	const [options, setOptions] = useState([]);
 	const [loading, setLoading] = useState(false);
 	const [selectedWhatsapps, setSelectedWhatsapps] = useState("");
+	const [templates, setTemplates] = useState([]);
+	const [selectedTemplate, setSelectedTemplate] = useState(null);
+	const [recurrenceRule, setRecurrenceRule] = useState("");
+	const [timezone, setTimezone] = useState("America/Sao_Paulo");
 	const [selectedUser, setSelectedUser] = useState(null);
 	const [selectedQueue, setSelectedQueue] = useState("");
 	const [assistantOpen, setAssistantOpen] = useState(false);
 
 	const { findAllForSelection } = useQueues();
+
+	// Conexão selecionada é API Oficial (channelType === "official"):
+	// não envia mensagem livre — exige template aprovado pela Meta.
+	const selectedWhatsappObj = whatsapps.find(
+		w => String(w.id) === String(selectedWhatsapps)
+	);
+	const isOfficial = selectedWhatsappObj?.channelType === "official";
+
+	useEffect(() => {
+		setSelectedTemplate(null);
+		setTemplates([]);
+		if (isOfficial && selectedWhatsapps) {
+			(async () => {
+				try {
+					const { data } = await api.get(`/whatsapp/${selectedWhatsapps}/templates`);
+					setTemplates(data.templates || []);
+				} catch (err) {
+					toastError(err);
+				}
+			})();
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [selectedWhatsapps]);
 
   useEffect(() => {
     if (isMounted.current) {
@@ -292,9 +323,13 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 			case "instagram":
 				return <Instagram style={{ color: "#e1306c", verticalAlign: "middle" }} />;
 			case "whatsapp":
+			case "api-oficial":
+			case "wwebjs":
+			case "official":
 				return <WhatsApp style={{ color: "#25d366", verticalAlign: "middle" }} />
 			default:
-				return "error";
+				// Canal desconhecido: sem ícone (antes renderizava a string "error" no nome)
+				return null;
 		}
 	};
 
@@ -311,9 +346,22 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 		}
 	};
 	const handleSaveSchedule = async values => {
+		// API Oficial: exige template aprovado; demais canais: body ≥ 5 chars
+		if (isOfficial && !selectedTemplate) {
+			toast.error("Selecione um template para conexões API Oficial.");
+			return;
+		}
+		if (!isOfficial && (!values.body || values.body.trim().length < 5)) {
+			toast.error("Mensagem muito curta");
+			return;
+		}
 		const scheduleData = {
 			...values, userId: user.id, whatsappId: selectedWhatsapps, ticketUserId: selectedUser?.id || null,
-			queueId: selectedQueue || null, intervalo: intervalo || 1, tipoDias: tipoDias || 4
+			queueId: selectedQueue || null, intervalo: intervalo || 1, tipoDias: tipoDias || 4,
+			timezone, recurrenceRule: recurrenceRule || null,
+			templateName: isOfficial ? selectedTemplate?.name || null : null,
+			languageCode: isOfficial ? (selectedTemplate?.language || "pt_BR") : null,
+			body: isOfficial ? `[Template] ${selectedTemplate?.name}` : values.body
 		};
 
 		try {
@@ -379,6 +427,18 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 		const newCursorPos = el.selectionStart + msgVar.length;
 
 		setValueFunc("body", `${firstHalfText}${msgVar}${secondHalfText}`);
+
+		await new Promise(r => setTimeout(r, 100));
+		messageInputRef.current.setSelectionRange(newCursorPos, newCursorPos);
+	};
+
+	const handleEmojiSelect = async (emoji, setValueFunc) => {
+		const el = messageInputRef.current;
+		const firstHalfText = el.value.substring(0, el.selectionStart);
+		const secondHalfText = el.value.substring(el.selectionEnd);
+		const newCursorPos = el.selectionStart + emoji.length;
+
+		setValueFunc("body", `${firstHalfText}${emoji}${secondHalfText}`);
 
 		await new Promise(r => setTimeout(r, 100));
 		messageInputRef.current.setSelectionRange(newCursorPos, newCursorPos);
@@ -483,6 +543,29 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 										/>
 									</FormControl>
 								</div>
+								{isOfficial && (
+									<Box width="100%">
+										<FormControl variant="outlined" margin="dense" fullWidth required>
+											<InputLabel id="template-selection-label">Template (API Oficial)</InputLabel>
+											<Select
+												labelId="template-selection-label"
+												label="Template (API Oficial)"
+												value={selectedTemplate?.id || ""}
+												onChange={(e) =>
+													setSelectedTemplate(
+														templates.find(t => String(t.id) === String(e.target.value)) || null
+													)
+												}
+											>
+												{templates.map((t) => (
+													<MenuItem key={t.id} value={t.id}>{t.name}</MenuItem>
+												))}
+											</Select>
+										</FormControl>
+									</Box>
+								)}
+								{!isOfficial && (
+								<>
 								<Box display="flex" alignItems="flex-start" gap={1} width="100%">
 									<Field
 										as={TextField}
@@ -523,6 +606,48 @@ const ScheduleModal = ({ open, onClose, scheduleId, contactId, cleanContact, rel
 										onClick={value => handleClickMsgVar(value, setFieldValue)}
 									/>
 								</Grid>
+								</>
+								)}
+								{/* Preset de recorrência + fuso (estilo Google Agenda) */}
+								<Box display="flex" gap={2} width="100%" mt={1} mb={1} flexWrap="wrap">
+									<FormControl variant="outlined" margin="dense" style={{ minWidth: 200 }}>
+										<InputLabel shrink htmlFor="recurrence-native">Recorrência</InputLabel>
+										<Select
+											native
+											id="recurrence-native"
+											label="Recorrência"
+											value={recurrenceRule}
+											onChange={(e) => {
+												const v = e.target.value;
+												setRecurrenceRule(v);
+												const map = { daily: 1, weekly: 2, monthly: 3 };
+												if (map[v]) setIntervalo(map[v]);
+											}}
+										>
+											<option value="">Não repetir</option>
+											<option value="daily">Diariamente</option>
+											<option value="weekly">Semanalmente</option>
+											<option value="monthly">Mensalmente</option>
+											<option value="custom">Personalizada (intervalo abaixo)</option>
+										</Select>
+									</FormControl>
+									<FormControl variant="outlined" margin="dense" style={{ minWidth: 200 }}>
+										<InputLabel shrink htmlFor="timezone-native">Fuso horário</InputLabel>
+										<Select
+											native
+											id="timezone-native"
+											label="Fuso horário"
+											value={timezone}
+											onChange={(e) => setTimezone(e.target.value)}
+										>
+											<option value="America/Sao_Paulo">America/Sao_Paulo (GMT-3)</option>
+											<option value="America/Manaus">America/Manaus (GMT-4)</option>
+											<option value="America/Noronha">America/Noronha (GMT-2)</option>
+											<option value="America/Belem">America/Belem (GMT-3)</option>
+											<option value="UTC">UTC</option>
+										</Select>
+									</FormControl>
+								</Box>
 								<Grid container spacing={1}>
 									{/* LINHA 1: Conexão | Abrir Ticket | Busca Usuários | Transferir para Fila */}
 									<Grid item xs={12} md={3} xl={3}>

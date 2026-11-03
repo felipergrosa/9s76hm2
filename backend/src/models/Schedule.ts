@@ -122,6 +122,22 @@ class Schedule extends Model<Schedule> {
   @Default(false)
   @Column
   assinar: boolean;
+
+  // API Oficial: envio via template aprovado (sem mensagem livre)
+  @Column(DataType.STRING)
+  templateName: string;
+
+  @Column(DataType.STRING)
+  languageCode: string;
+
+  // Fuso do agendamento (IANA tz) — hoje informativo/persistido
+  @Column(DataType.STRING)
+  timezone: string;
+
+  // Preset de recorrência (daily/weekly/monthly/yearly) — mapeado para
+  // intervalo/enviarQuantasVezes no envio
+  @Column(DataType.STRING)
+  recurrenceRule: string;
 }
 
 export default Schedule;

@@ -420,6 +420,92 @@ const Schedules = () => {
   const [viewMode, setViewMode] = useState("calendar");
   const [schedules, dispatch] = useReducer(reducer, []);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [prefilledDate, setPrefilledDate] = useState(null);
+  const [calendarView, setCalendarView] = useState("month");
+  const [detailSchedule, setDetailSchedule] = useState(null);
+  const [statusFilters, setStatusFilters] = useState([]);
+  const [calendarDate, setCalendarDate] = useState(new Date());
+
+  // Statuses presentes nos dados (pendente/enviada/erro) → legendas de filtro
+  const statusList = [...new Set(schedules.map(s => s.status).filter(Boolean))];
+  const toggleStatusFilter = (st) =>
+    setStatusFilters(prev =>
+      prev.includes(st) ? prev.filter(x => x !== st) : [...prev, st]
+    );
+  const visibleSchedules = statusFilters.length === 0
+    ? schedules
+    : schedules.filter(s => statusFilters.includes(s.status));
+
+  // Atalhos de teclado estilo Google Agenda: t=hoje, m/w/d/a=views
+  useEffect(() => {
+    const handler = (e) => {
+      const tag = e.target?.tagName?.toLowerCase();
+      if (["input", "textarea", "select"].includes(tag)) return;
+      if (e.key === "t" || e.key === "T") setCalendarDate(new Date());
+      const map = { m: "month", w: "week", d: "day", a: "agenda", "1": "month", "2": "week", "3": "day", "4": "agenda" };
+      if (map[e.key]) setCalendarView(map[e.key]);
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Drag & drop: arrastar evento reagenda sendAt
+  const handleEventDrop = async ({ event, start }) => {
+    const schedule = event.resource;
+    if (!schedule?.id) return;
+    try {
+      await api.put(`/schedules/${schedule.id}`, {
+        ...schedule,
+        sendAt: start
+      });
+      toast.success("Agendamento reagendado");
+      fetchSchedules();
+    } catch (err) {
+      toastError(err);
+      fetchSchedules();
+    }
+  };
+
+  // Duplicar agendamento (sem id/sentAt — volta para pendente)
+  const handleDuplicateSchedule = async (schedule) => {
+    try {
+      const { id, sentAt, status, createdAt, updatedAt, contadorEnvio, ...rest } = schedule;
+      await api.post("/schedules", rest);
+      toast.success("Agendamento duplicado");
+      setDetailSchedule(null);
+      fetchSchedules();
+    } catch (err) {
+      toastError(err);
+    }
+  };
+
+  // Exportação ICS dos agendamentos visíveis
+  const handleExportICS = () => {
+    const esc = (t) => String(t || "").replace(/([,;])/g, "\\$1").replace(/\n/g, "\\n");
+    const fmt = (d) => new Date(d).toISOString().replace(/[-:]|\.\d{3}/g, "").slice(0, 15) + "Z";
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//9s76hm2//Agendamentos//PT-BR"];
+    visibleSchedules.forEach(s => {
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:schedule-${s.id}@9s76hm2`,
+        `DTSTAMP:${fmt(new Date())}`,
+        `DTSTART:${fmt(s.sendAt)}`,
+        `DTEND:${fmt(s.sendAt)}`,
+        `SUMMARY:${esc(s.contact?.name || "Agendamento")}`,
+        `DESCRIPTION:${esc(s.body)}`,
+        "END:VEVENT"
+      );
+    });
+    lines.push("END:VCALENDAR");
+    const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `agendamentos-${format(new Date(), "yyyy-MM-dd")}.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   const [contactId, setContactId] = useState(+getUrlParam("contactId"));
 
   const { getPlanCompany } = usePlans();
@@ -529,7 +615,17 @@ const Schedules = () => {
 
   const handleCloseScheduleModal = () => {
     setSelectedSchedule(null);
+    setPrefilledDate(null);
     setScheduleModalOpen(false);
+  };
+
+  // Duplo clique no dia do calendário abre o modal já com a data preenchida
+  const handleSelectSlot = (slotInfo) => {
+    if (slotInfo.action === "doubleClick") {
+      setSelectedSchedule(null);
+      setPrefilledDate(slotInfo.start);
+      setScheduleModalOpen(true);
+    }
   };
 
   const handleSearch = (event) => {
@@ -602,6 +698,32 @@ const Schedules = () => {
       >
         {i18n.t("schedules.confirmationModal.deleteMessage")}
       </ConfirmationModal>
+      {/* Detalhe do agendamento ao clicar no evento (sem abrir edição direto) */}
+      {detailSchedule && (
+        <div
+          style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(0,0,0,.4)", display: "flex", alignItems: "center", justifyContent: "center" }}
+          onClick={() => setDetailSchedule(null)}
+        >
+          <div
+            style={{ background: theme.palette.background.paper, color: theme.palette.text.primary, borderRadius: 8, padding: 20, maxWidth: 380, width: "90%", boxShadow: "0 8px 32px rgba(0,0,0,.3)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: "0 0 8px" }}>{detailSchedule.contact?.name || "Agendamento"}</h3>
+            <p style={{ margin: "4px 0", fontSize: 13 }}>
+              <b>{detailSchedule.sendAt ? format(new Date(detailSchedule.sendAt), "dd/MM/yyyy HH:mm") : "—"}</b>
+              {" · "}{detailSchedule.status || "—"}
+            </p>
+            <p style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{detailSchedule.body}</p>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 12 }}>
+              <Button size="small" onClick={() => { handleEditSchedule(detailSchedule); setDetailSchedule(null); }}>Editar</Button>
+              <Button size="small" onClick={() => handleDuplicateSchedule(detailSchedule)}>Duplicar</Button>
+              {canDelete && (
+                <Button size="small" color="secondary" onClick={() => { handleConfirmDeleteSchedule(detailSchedule); setDetailSchedule(null); }}>Excluir</Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {scheduleModalOpen && (
         <ScheduleModal
           open={scheduleModalOpen}
@@ -612,6 +734,7 @@ const Schedules = () => {
           }
           contactId={contactId}
           cleanContact={cleanContact}
+          initialSendAt={prefilledDate}
         />
       )}
       {!hasPermission("schedules.view") ? (
@@ -697,6 +820,20 @@ const Schedules = () => {
           </div>
 
           {/* Conteúdo rolável — o onScroll do infinite scroll fica neste container */}
+          {viewMode === "calendar" && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", padding: "4px 0" }}>
+              {[["month", "Mês"], ["week", "Semana"], ["day", "Dia"], ["agenda", "Agenda"]].map(([v, l]) => (
+                <Button key={v} size="small" variant={calendarView === v ? "contained" : "outlined"} color={calendarView === v ? "primary" : "default"} onClick={() => setCalendarView(v)}>{l}</Button>
+              ))}
+              <span style={{ width: 8 }} />
+              {statusList.map(st => (
+                <Button key={st} size="small" variant={statusFilters.includes(st) ? "contained" : "outlined"} onClick={() => toggleStatusFilter(st)}>{st}</Button>
+              ))}
+              <span style={{ flex: 1 }} />
+              <Button size="small" variant="outlined" onClick={handleExportICS}>Exportar .ics</Button>
+              <Button size="small" variant="outlined" onClick={() => window.print()}>Imprimir</Button>
+            </div>
+          )}
           <div className={classes.listScroll} onScroll={handleScroll}>
             {viewMode === "calendar" ? (
               loading && schedules.length === 0 ? (
@@ -717,7 +854,18 @@ const Schedules = () => {
                       weekdayFormat: "ddd",
                     }}
                     localizer={localizer}
-                    events={schedules.map((schedule) => ({
+                    date={calendarDate}
+                    onNavigate={setCalendarDate}
+                    view={calendarView}
+                    onView={setCalendarView}
+                    views={["month", "week", "day", "agenda"]}
+                    selectable
+                    onSelectSlot={handleSelectSlot}
+                    onSelectEvent={(event) => setDetailSchedule(event.resource)}
+                    onEventDrop={handleEventDrop}
+                    draggableAccessor={() => true}
+                    resizable={false}
+                    events={visibleSchedules.map((schedule) => ({
                       title: (
                         <div key={schedule.id} className="event-container">
                           <div style={eventTitleStyle}>
@@ -747,6 +895,7 @@ const Schedules = () => {
                       ),
                       start: new Date(schedule.sendAt),
                       end: new Date(schedule.sendAt),
+                      resource: schedule,
                     }))}
                     startAccessor="start"
                     endAccessor="end"

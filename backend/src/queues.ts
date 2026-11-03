@@ -580,7 +580,22 @@ async function handleSendScheduledMessage(job) {
       bodyMessage = schedule.body.trim();
     }
 
-    if (schedule.openTicket === "enabled") {
+    if (schedule.templateName && whatsapp.channelType === "official") {
+      // API Oficial não envia mensagem livre: agenda gravada com template
+      // aprovado é disparada via SendTemplateToContact.
+      const { default: SendTemplateToContact } = await import(
+        "./services/MetaServices/SendTemplateToContact"
+      );
+      await SendTemplateToContact({
+        whatsappId: whatsapp.id,
+        contactId: schedule.contactId,
+        companyId: schedule.companyId,
+        userId: schedule.userId || null,
+        queueId: schedule.queueId || undefined,
+        templateName: schedule.templateName,
+        languageCode: schedule.languageCode
+      });
+    } else if (schedule.openTicket === "enabled") {
       const ticket = await CreateTicketService({
         contactId: schedule.contactId,
         status: schedule.statusTicket,
