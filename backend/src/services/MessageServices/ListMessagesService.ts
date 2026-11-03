@@ -12,6 +12,7 @@ import Whatsapp from "../../models/Whatsapp";
 import ImportContactHistoryService from "./ImportContactHistoryService";
 import logger from "../../utils/logger";
 import { hasPermissionAsync } from "../../helpers/PermissionAdapter";
+import assertTicketVisibility from "../../helpers/assertTicketVisibility";
 import { getCachedTicketMessages, cacheTicketMessages } from "./MessageCacheService";
 
 interface Request {
@@ -145,6 +146,13 @@ const ListMessagesService = async ({
   if (!ticket) {
     throw new AppError("ERR_NO_TICKET_FOUND", 404);
   }
+
+  // Trava canônica de visibilidade — antes qualquer usuário lia o histórico
+  // de mensagens de qualquer ticket por id/uuid (IDOR).
+  if (!user) {
+    throw new AppError("FORBIDDEN_TICKET_ACCESS", 403);
+  }
+  await assertTicketVisibility(ticket, user, companyId);
 
   logger.debug(`[ListMessages] ticketId=${ticket.id} uuid=${ticket.uuid} isGroup=${ticket.isGroup} status=${ticket.status} pageNumber=${pageNumber} companyId=${companyId}`);
 

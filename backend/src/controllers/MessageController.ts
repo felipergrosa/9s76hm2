@@ -9,6 +9,7 @@ import { emitToCompanyRoom } from "../libs/socketEmit";
 import logger from "../utils/logger";
 import Message from "../models/Message";
 import Ticket from "../models/Ticket";
+import assertTicketVisibility from "../helpers/assertTicketVisibility";
 import Queue from "../models/Queue";
 import User from "../models/User";
 import Whatsapp from "../models/Whatsapp";
@@ -1455,6 +1456,14 @@ export const remove = async (req: Request, res: Response): Promise<Response> => 
       return res.status(404).json({ error: "Ticket não encontrado" });
     }
 
+    // Trava canônica de visibilidade (dono/gerenciado/carteira/conexão/ghost)
+    const requestingUser = await User.findByPk(req.user.id);
+    try {
+      await assertTicketVisibility(ticket, requestingUser, companyId);
+    } catch {
+      return res.status(403).json({ error: "FORBIDDEN_TICKET_ACCESS" });
+    }
+
     // Emitir evento de mensagem deletada para atualizar frontend
     const { messageEventBus } = await import("../services/MessageServices/MessageEventBus");
     await messageEventBus.publishMessageDeleted(
@@ -1700,6 +1709,14 @@ export const searchMessages = async (req: Request, res: Response): Promise<Respo
       return res.status(404).json({ error: "Ticket não encontrado" });
     }
 
+    // Trava canônica de visibilidade (dono/gerenciado/carteira/conexão/ghost)
+    const requestingUser = await User.findByPk(req.user.id);
+    try {
+      await assertTicketVisibility(ticket, requestingUser, companyId);
+    } catch {
+      return res.status(403).json({ error: "FORBIDDEN_TICKET_ACCESS" });
+    }
+
     // Buscar todos os tickets do mesmo contato/conexão para histórico completo
     const relatedTickets = await Ticket.findAll({
       where: {
@@ -1809,6 +1826,14 @@ export const listPinnedMessages = async (req: Request, res: Response): Promise<R
       return res.status(404).json({ error: "Ticket não encontrado" });
     }
 
+    // Trava canônica de visibilidade (dono/gerenciado/carteira/conexão/ghost)
+    const requestingUser = await User.findByPk(req.user.id);
+    try {
+      await assertTicketVisibility(ticket, requestingUser, companyId);
+    } catch {
+      return res.status(403).json({ error: "FORBIDDEN_TICKET_ACCESS" });
+    }
+
     const relatedTickets = await Ticket.findAll({
       where: {
         companyId,
@@ -1863,6 +1888,14 @@ export const listSharedMedia = async (req: Request, res: Response): Promise<Resp
 
     if (!ticket) {
       return res.status(404).json({ error: "Ticket não encontrado" });
+    }
+
+    // Trava canônica de visibilidade (dono/gerenciado/carteira/conexão/ghost)
+    const requestingUser = await User.findByPk(req.user.id);
+    try {
+      await assertTicketVisibility(ticket, requestingUser, companyId);
+    } catch {
+      return res.status(403).json({ error: "FORBIDDEN_TICKET_ACCESS" });
     }
 
     const relatedTickets = await Ticket.findAll({
@@ -1992,6 +2025,14 @@ export const resyncTicketHistory = async (req: Request, res: Response): Promise<
 
     if (!ticket) {
       return res.status(404).json({ error: "Ticket não encontrado" });
+    }
+
+    // Trava canônica de visibilidade (dono/gerenciado/carteira/conexão/ghost)
+    const requestingUser = await User.findByPk(req.user.id);
+    try {
+      await assertTicketVisibility(ticket, requestingUser, companyId);
+    } catch {
+      return res.status(403).json({ error: "FORBIDDEN_TICKET_ACCESS" });
     }
 
     if (ticket.channel !== "whatsapp") {

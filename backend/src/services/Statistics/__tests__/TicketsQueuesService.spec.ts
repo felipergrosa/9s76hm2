@@ -7,7 +7,7 @@ jest.mock("../../../models/Ticket", () => ({
 
 jest.mock("../../../models/User", () => ({
   __esModule: true,
-  default: { findByPk: jest.fn() }
+  default: { findByPk: jest.fn(), findAll: jest.fn() }
 }));
 
 jest.mock("../../../models/Queue", () => ({
@@ -45,6 +45,7 @@ import TicketsQueuesService from "../TicketsQueuesService";
 
 const mockedTicket = Ticket.findAll as jest.Mock;
 const mockedUser = User.findByPk as jest.Mock;
+const mockedUserFindAll = User.findAll as jest.Mock;
 const mockedQueue = Queue.count as jest.Mock;
 const mockedUserQueue = UserQueue.findAll as jest.Mock;
 const mockedWallet = GetUserPersonalTagContactIds as jest.Mock;
@@ -89,6 +90,7 @@ describe("TicketsQueuesService — autorização /usersMoments", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedUser.mockResolvedValue(makeUser());
+    mockedUserFindAll.mockResolvedValue([]);
     mockedQueue.mockResolvedValue(0);
     mockedUserQueue.mockResolvedValue([]);
     mockedTicket.mockResolvedValue([]);
@@ -187,6 +189,28 @@ describe("TicketsQueuesService — autorização /usersMoments", () => {
       { userId: null },
       { userId: { [Op.in]: [20, 30] } }
     ]);
+  });
+
+  it("allowedConnectionIds: filtra tickets por whatsappId das conexões permitidas", async () => {
+    // Caso da Bruna: sem permissão de ver a conexão "Financeiro" —
+    // tickets dessa conexão (mesmo pendentes sem dono) não podem aparecer
+    mockedUser.mockResolvedValue(makeUser({ allowedConnectionIds: [1, 2] }));
+
+    await TicketsQueuesService({
+      dateStart: "2026-01-01",
+      dateEnd: "2026-01-31",
+      userId: "10",
+      companyId: 1,
+      showAll: false
+    });
+
+    const where = getActiveTicketsWhere();
+    const andBlocks: any[] = Array.isArray(where[Op.and]) ? where[Op.and] : [where];
+    const connFilter = andBlocks.find(
+      (b: any) => b && typeof b === "object" && "whatsappId" in b
+    );
+
+    expect(connFilter).toEqual({ whatsappId: { [Op.in]: [1, 2] } });
   });
 
   it("supervisor exclude: vê tudo exceto usuários excluídos", async () => {

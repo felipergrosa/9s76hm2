@@ -167,6 +167,18 @@ const ListTicketsService = async ({
 
   const userQueueIds = user.queues.map(queue => queue.id);
 
+  // queueIds do cliente só valem dentro das filas do próprio usuário —
+  // antes um agente podia enviar queueIds alheios e listar tickets de
+  // filas que não participa. Visão ampla (admin/super/view-all-users)
+  // mantém o filtro livre.
+  const canSeeAllQueues =
+    user.profile === "admin" ||
+    user.super === true ||
+    (await hasPermissionAsync(user, "tickets.view-all-users"));
+  if (!canSeeAllQueues && queueIds.length > 0) {
+    queueIds = queueIds.filter(id => userQueueIds.includes(id));
+  }
+
   // Fallback: se queueIds não informado, usar filas do usuário
   const effectiveQueueIds = queueIds.length > 0 ? queueIds : userQueueIds;
 

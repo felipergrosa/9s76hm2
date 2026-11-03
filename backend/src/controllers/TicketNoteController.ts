@@ -4,6 +4,8 @@ import AppError from "../errors/AppError";
 import TicketNote from "../models/TicketNote";
 import Ticket from "../models/Ticket";
 import Contact from "../models/Contact";
+import User from "../models/User";
+import assertTicketVisibility from "../helpers/assertTicketVisibility";
 
 import ListTicketNotesService from "../services/TicketNoteService/ListTicketNotesService";
 import CreateTicketNoteService from "../services/TicketNoteService/CreateTicketNoteService";
@@ -149,7 +151,20 @@ export const findFilteredList = async (
 ): Promise<Response> => {
   try {
     const { contactId, ticketId } = req.query as QueryFilteredNotes;
-    const { companyId } = req.user;
+    const { companyId, id: userId } = req.user;
+
+    // Trava de visibilidade: notas internas só de tickets visíveis
+    const [ticket, aclUser] = await Promise.all([
+      Ticket.findOne({
+        where: { id: Number(ticketId), companyId },
+        attributes: ["id", "userId", "whatsappId", "contactId"]
+      }),
+      User.findByPk(userId)
+    ]);
+    if (ticket) {
+      await assertTicketVisibility(ticket, aclUser, companyId);
+    }
+
     const notes: TicketNote[] = await FindNotesByContactIdAndTicketId({
       contactId,
       ticketId,

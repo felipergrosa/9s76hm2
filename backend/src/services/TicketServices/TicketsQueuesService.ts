@@ -148,6 +148,41 @@ const TicketsQueuesService = async ({
     } as any;
   }
 
+  // Restrição por conexão: usuários com allowedConnectionIds só veem
+  // tickets das conexões permitidas (espelha ListTicketsService).
+  if (user && !user.super) {
+    const allowedConnectionIds = user.allowedConnectionIds || [];
+    if (allowedConnectionIds.length > 0) {
+      whereCondition = {
+        [Op.and]: [
+          whereCondition,
+          { whatsappId: { [Op.in]: allowedConnectionIds } }
+        ]
+      } as any;
+    }
+  }
+
+  // Ghost Mode: tickets de usuários isPrivate ocultos para todos, exceto o próprio
+  const privateUsers = await User.findAll({
+    where: { companyId, isPrivate: true },
+    attributes: ["id"]
+  });
+  const privateUserIds = privateUsers.map(u => u.id);
+  if (privateUserIds.length > 0) {
+    whereCondition = {
+      [Op.and]: [
+        whereCondition,
+        {
+          [Op.or]: [
+            { userId: { [Op.notIn]: privateUserIds } },
+            { userId: +userId },
+            { userId: null }
+          ]
+        }
+      ]
+    } as any;
+  }
+
   if (dateStart && dateEnd) {
     whereCondition = {
       ...whereCondition,

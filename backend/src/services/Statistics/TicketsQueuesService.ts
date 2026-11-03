@@ -240,6 +240,47 @@ const TicketsQueuesService = async ({
     } as any;
   }
 
+  // Filtro de Conexões: usuários com allowedConnectionIds só veem tickets
+  // das conexões permitidas — mesmo modelo do ListTicketsService. Antes o
+  // /moments ignorava essa restrição e exibia pendentes/tickets de conexões
+  // que o usuário não pode acessar (ex.: "Financeiro" para a Bruna).
+  // Aplicado também a quem tem visão ampla: a permissão é por USUÁRIO dono
+  // do ticket, não por conexão (super é a única exceção, igual à listagem).
+  if (!user.super) {
+    const allowedConnectionIds = user.allowedConnectionIds || [];
+    if (allowedConnectionIds.length > 0) {
+      whereCondition = {
+        [Op.and]: [
+          whereCondition,
+          { whatsappId: { [Op.in]: allowedConnectionIds } }
+        ]
+      } as any;
+    }
+  }
+
+  // Ghost Mode (usuários privados): tickets de atendentes isPrivate ficam
+  // ocultos para todos, exceto para o próprio dono — espelha ListTicketsService.
+  const privateUsers = await User.findAll({
+    where: { companyId, isPrivate: true },
+    attributes: ["id"]
+  });
+  const privateUserIds = privateUsers.map(u => u.id);
+
+  if (privateUserIds.length > 0) {
+    whereCondition = {
+      [Op.and]: [
+        whereCondition,
+        {
+          [Op.or]: [
+            { userId: { [Op.notIn]: privateUserIds } },
+            { userId: +userId },
+            { userId: null }
+          ]
+        }
+      ]
+    } as any;
+  }
+
   // Duas queries em paralelo: tickets ativos (open/pending/lgpd) com limite
   // de segurança alto, e tickets de campanha limitados aos mais recentes.
   // findAll no lugar de findAndCountAll: o count era descartado. Ordenação

@@ -331,15 +331,21 @@ export const initIO = (httpServer: Server): SocketIO => {
       try {
         // Importação dinâmica para evitar dependência circular
         const { default: Ticket } = await import("../models/Ticket");
+        const { default: User } = await import("../models/User");
+        const { default: assertTicketVisibility } = await import("../helpers/assertTicketVisibility");
         const numericId = Number(normalizedId);
         const where = Number.isInteger(numericId) && numericId > 0
           ? { id: numericId, companyId }
           : { uuid: normalizedId, companyId };
-        const ticket = await Ticket.findOne({ where, attributes: ["id"] });
+        const ticket = await Ticket.findOne({ where, attributes: ["id", "userId", "whatsappId", "contactId"] });
         if (!ticket) {
           callback?.("Ticket não encontrado");
           return;
         }
+        // Trava de visibilidade: impede join na sala de ticket alheio
+        const socketUserId = socket.data.user?.userId;
+        const socketUser = socketUserId ? await User.findByPk(socketUserId) : null;
+        await assertTicketVisibility(ticket, socketUser as any, companyId);
       } catch (e) {
         logger.warn(`[SOCKET JOIN] Falha ao validar ticket ${normalizedId} em ${socket.nsp.name}: ${(e as Error).message}`);
         callback?.("Erro ao validar ticket");
@@ -385,10 +391,22 @@ export const initIO = (httpServer: Server): SocketIO => {
 
         // Filtro por companyId: ticket de outro tenant retorna 404 silencioso.
         const ticket = Number.isInteger(numericTicketId) && numericTicketId > 0
-          ? await Ticket.findOne({ where: { id: numericTicketId, companyId }, attributes: ["id", "uuid"] })
-          : await Ticket.findOne({ where: { uuid: normalizedTicketId, companyId }, attributes: ["id", "uuid"] });
+          ? await Ticket.findOne({ where: { id: numericTicketId, companyId }, attributes: ["id", "uuid", "userId", "whatsappId", "contactId"] })
+          : await Ticket.findOne({ where: { uuid: normalizedTicketId, companyId }, attributes: ["id", "uuid", "userId", "whatsappId", "contactId"] });
 
         if (!ticket) {
+          callback?.({ error: "Ticket não encontrado" });
+          return;
+        }
+
+        // Trava de visibilidade: impede recovery de mensagens de ticket alheio
+        try {
+          const { default: User } = await import("../models/User");
+          const { default: assertTicketVisibility } = await import("../helpers/assertTicketVisibility");
+          const socketUserId = socket.data.user?.userId;
+          const socketUser = socketUserId ? await User.findByPk(socketUserId) : null;
+          await assertTicketVisibility(ticket, socketUser as any, companyId);
+        } catch {
           callback?.({ error: "Ticket não encontrado" });
           return;
         }

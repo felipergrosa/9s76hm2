@@ -28,6 +28,7 @@ import ShowContactService from "../services/ContactServices/ShowContactService";
 import Chatbot from "../models/Chatbot";
 import AIAgent from "../models/AIAgent";
 import GetUserPersonalTagContactIds from "../helpers/GetUserPersonalTagContactIds";
+import assertTicketVisibility from "../helpers/assertTicketVisibility";
 import { FlowBuilderModel } from "../models/FlowBuilder";
 import TriggerFlowService from "../services/TicketServices/TriggerFlowService";
 import { createAuditLogFromRequest, AuditActions, AuditEntities } from "../helpers/AuditLogger";
@@ -541,33 +542,16 @@ export const transferToBot = async (req: Request, res: Response): Promise<Respon
 
 export const show = async (req: Request, res: Response): Promise<Response> => {
   const { ticketId } = req.params;
-  const { id: userId, companyId, profile } = req.user as any;
+  const { id: userId, companyId } = req.user as any;
 
-  const ticket = await ShowTicketService(ticketId, companyId);
+  const [ticket, user] = await Promise.all([
+    ShowTicketService(ticketId, companyId),
+    User.findByPk(userId)
+  ]);
 
-  // Verificação de acesso por carteira (inclui supervisor via managedUserIds)
-  const walletResult = await GetUserPersonalTagContactIds(Number(userId), Number(companyId));
-
-  // Modo EXCLUDE: bloqueia acesso a tickets dos usuários excluídos
-  if (walletResult.excludedUserIds && walletResult.excludedUserIds.length > 0) {
-    const isExcludedUser = walletResult.excludedUserIds.includes(Number(ticket.userId));
-    const isOwnTicket = Number(ticket.userId) === Number(userId);
-    const isUnassigned = !ticket.userId;
-
-    if (isExcludedUser && !isOwnTicket && !isUnassigned) {
-      throw new AppError("FORBIDDEN_CONTACT_ACCESS", 403);
-    }
-  } else if (walletResult.hasWalletRestriction) {
-    const allowedUserIds = [Number(userId), ...walletResult.managedUserIds];
-    const allowedContactIds = walletResult.contactIds;
-
-    const allowedByTicketOwner = allowedUserIds.includes(Number(ticket.userId));
-    const allowedByWalletContact = allowedContactIds.includes(Number(ticket.contactId));
-
-    if (!allowedByTicketOwner && !allowedByWalletContact) {
-      throw new AppError("FORBIDDEN_CONTACT_ACCESS", 403);
-    }
-  }
+  // Trava canônica de visibilidade (dono/gerenciado/carteira/conexão/ghost)
+  // — antes só aplicada se o usuário tinha carteira ou modo exclude (IDOR)
+  await assertTicketVisibility(ticket, user, companyId);
 
   await CreateLogTicketService({
     userId,
@@ -582,6 +566,18 @@ export const showLog = async (req: Request, res: Response): Promise<Response> =>
   const { ticketId } = req.params;
   const { id: userId, companyId } = req.user;
 
+  const [ticketForAcl, aclUser] = await Promise.all([
+    Ticket.findOne({
+      where: { id: ticketId, companyId },
+      attributes: ["id", "userId", "whatsappId", "contactId"]
+    }),
+    User.findByPk(userId)
+  ]);
+  if (!ticketForAcl) {
+    throw new AppError("ERR_NO_TICKET_FOUND", 404);
+  }
+  await assertTicketVisibility(ticketForAcl, aclUser, companyId);
+
   const log = await ShowLogTicketService({ ticketId, companyId });
 
   return res.status(200).json(log);
@@ -592,10 +588,17 @@ export const showFromUUID = async (
   res: Response
 ): Promise<Response> => {
   const { uuid } = req.params;
-  const { id: userId, companyId, profile } = req.user as any;
+  const { id: userId, companyId } = req.user as any;
 
+  const [ticket, user] = await Promise.all([
+    ShowTicketUUIDService(uuid, companyId),
+    User.findByPk(userId)
+  ]);
 
-  const ticket: Ticket = await ShowTicketUUIDService(uuid, companyId);
+  // Trava canônica ANTES de qualquer efeito colateral — antes o
+  // SetTicketMessagesAsRead rodava antes da checagem e o check de carteira
+  // só disparava para usuários com tag pessoal (IDOR).
+  await assertTicketVisibility(ticket, user, companyId);
 
   if (ticket.whatsappId && ticket.unreadMessages > 0) {
     await SetTicketMessagesAsRead(ticket);
@@ -605,30 +608,6 @@ export const showFromUUID = async (
     ticketId: ticket.id,
     type: "access"
   });
-
-  // Verificação de acesso por carteira (inclui supervisor via managedUserIds)
-  const walletResult = await GetUserPersonalTagContactIds(Number(userId), Number(companyId));
-
-  // Modo EXCLUDE: bloqueia acesso a tickets dos usuários excluídos
-  if (walletResult.excludedUserIds && walletResult.excludedUserIds.length > 0) {
-    const isExcludedUser = walletResult.excludedUserIds.includes(Number(ticket.userId));
-    const isOwnTicket = Number(ticket.userId) === Number(userId);
-    const isUnassigned = !ticket.userId;
-
-    if (isExcludedUser && !isOwnTicket && !isUnassigned) {
-      throw new AppError("FORBIDDEN_CONTACT_ACCESS", 403);
-    }
-  } else if (walletResult.hasWalletRestriction) {
-    const allowedUserIds = [Number(userId), ...walletResult.managedUserIds];
-    const allowedContactIds = walletResult.contactIds;
-
-    const allowedByTicketOwner = allowedUserIds.includes(Number(ticket.userId));
-    const allowedByWalletContact = allowedContactIds.includes(Number(ticket.contactId));
-
-    if (!allowedByTicketOwner && !allowedByWalletContact) {
-      throw new AppError("FORBIDDEN_CONTACT_ACCESS", 403);
-    }
-  }
 
   return res.status(200).json(ticket);
 };
@@ -640,6 +619,19 @@ export const update = async (
   const { ticketId } = req.params;
   const ticketData: TicketData = req.body;
   const { companyId } = req.user;
+
+  // Trava de visibilidade: escrita só em ticket visível ao requisitante
+  const [ticketForAcl, aclUser] = await Promise.all([
+    Ticket.findOne({
+      where: { id: ticketId, companyId },
+      attributes: ["id", "userId", "whatsappId", "contactId"]
+    }),
+    User.findByPk(req.user.id)
+  ]);
+  if (!ticketForAcl) {
+    throw new AppError("ERR_NO_TICKET_FOUND", 404);
+  }
+  await assertTicketVisibility(ticketForAcl, aclUser, companyId);
 
   // Validação de tenant ANTES de repassar: userId/queueId devem pertencer à empresa
   if (ticketData.userId !== undefined && ticketData.userId !== null) {
@@ -687,8 +679,12 @@ export const remove = async (
   const { ticketId } = req.params;
   const { id: userId, companyId } = req.user;
 
-  // Validação de tenant ANTES de qualquer escrita: garante que o ticket pertence à empresa
-  await ShowTicketService(ticketId, companyId);
+  // Validação de tenant + visibilidade ANTES de qualquer escrita
+  const [ticketForAcl, aclUser] = await Promise.all([
+    ShowTicketService(ticketId, companyId),
+    User.findByPk(userId)
+  ]);
+  await assertTicketVisibility(ticketForAcl, aclUser, companyId);
 
   const ticket = await DeleteTicketService(ticketId, userId, companyId);
 
@@ -827,6 +823,18 @@ export const getSessionWindow = async (
   const { ticketId } = req.params;
   const { companyId } = req.user;
 
+  const [ticketForAcl, aclUser] = await Promise.all([
+    Ticket.findOne({
+      where: { id: ticketId, companyId },
+      attributes: ["id", "userId", "whatsappId", "contactId"]
+    }),
+    User.findByPk(req.user.id)
+  ]);
+  if (!ticketForAcl) {
+    throw new AppError("ERR_NO_TICKET_FOUND", 404);
+  }
+  await assertTicketVisibility(ticketForAcl, aclUser, companyId);
+
   const sessionStatus = await GetSessionWindowStatus(Number(ticketId), companyId);
 
   return res.status(200).json(sessionStatus);
@@ -852,6 +860,9 @@ export const markNotificationAsRead = async (
     throw new AppError("Ticket não encontrado", 404);
   }
 
+  const aclUser = await User.findByPk(req.user.id);
+  await assertTicketVisibility(ticket, aclUser, companyId);
+
   // Marcar mensagens como lidas (zera unreadMessages)
   if (ticket.whatsappId && ticket.unreadMessages > 0) {
     await SetTicketMessagesAsRead(ticket);
@@ -868,13 +879,15 @@ export const markAllNotificationsAsRead = async (
   req: Request,
   res: Response
 ): Promise<Response> => {
-  const { companyId } = req.user;
+  const { companyId, id: userId } = req.user;
 
-  // Buscar todos os tickets com mensagens não lidas
+  // Buscar apenas tickets visíveis ao usuário — antes zerava unread de
+  // TODOS os tickets da empresa, apagando o badge dos outros atendentes
   const tickets = await Ticket.findAll({
     where: {
       companyId,
-      unreadMessages: { [Op.gt]: 0 }
+      unreadMessages: { [Op.gt]: 0 },
+      [Op.or]: [{ userId }, { userId: null }]
     }
   });
 
@@ -917,11 +930,14 @@ export const listTicketFlows = async (
   // do ShowTicketService (sync de histórico/refresh de avatar)
   const ticket = await Ticket.findOne({
     where: { id: ticketId, companyId },
-    attributes: ["id", "flowStopped", "flowWebhook", "lastFlowId"]
+    attributes: ["id", "flowStopped", "flowWebhook", "lastFlowId", "userId", "whatsappId", "contactId"]
   });
   if (!ticket) {
     throw new AppError("ERR_NO_TICKET_FOUND", 404);
   }
+
+  const aclUser = await User.findByPk(req.user.id);
+  await assertTicketVisibility(ticket, aclUser, companyId);
 
   const flows = await FlowBuilderModel.findAll({
     where: { company_id: companyId, active: true },
