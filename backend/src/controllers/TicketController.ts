@@ -430,6 +430,9 @@ export const updateDeal = async (req: Request, res: Response): Promise<Response>
     throw new AppError("ERR_NO_TICKET_FOUND", 404);
   }
 
+  const aclUser = await User.findByPk(req.user.id);
+  await assertTicketVisibility(ticket, aclUser, companyId);
+
   const updatePayload: any = {};
   if (dealTitle !== undefined) updatePayload.dealTitle = dealTitle ? String(dealTitle).trim() : null;
   if (dealDescription !== undefined) updatePayload.dealDescription = dealDescription ? String(dealDescription) : null;
@@ -460,6 +463,9 @@ export const removeDeal = async (req: Request, res: Response): Promise<Response>
   if (!ticket) {
     throw new AppError("ERR_NO_TICKET_FOUND", 404);
   }
+
+  const aclUser = await User.findByPk(userId);
+  await assertTicketVisibility(ticket, aclUser, companyId);
 
   await DeleteTicketService(ticketId, userId, companyId);
 
@@ -520,6 +526,19 @@ export const transferToBot = async (req: Request, res: Response): Promise<Respon
   if (!hasChatbots && !hasRag && !hasAgent) {
     throw new AppError("ERR_QUEUE_HAS_NO_BOT", 400);
   }
+
+  // Trava de visibilidade antes de transferir
+  const [ticketForAcl, aclUser] = await Promise.all([
+    Ticket.findOne({
+      where: { id: ticketId, companyId },
+      attributes: ["id", "userId", "whatsappId", "contactId"]
+    }),
+    User.findByPk(req.user.id)
+  ]);
+  if (!ticketForAcl) {
+    throw new AppError("ERR_NO_TICKET_FOUND", 404);
+  }
+  await assertTicketVisibility(ticketForAcl, aclUser, companyId);
 
   const mutex = new Mutex();
   const { ticket } = await mutex.runExclusive(async () => {
@@ -788,12 +807,31 @@ export const bulkProcess = async (req: Request, res: Response): Promise<Response
 };
 
 export const closeAll = async (req: Request, res: Response): Promise<Response> => {
-  const { companyId } = req.user;
+  const { companyId, id: userId } = req.user;
   const { status }: TicketData = req.body;
   const io = getIO();
 
+  // Escopo de visibilidade: sem visão ampla, só fecha tickets próprios,
+  // sem dono ou de supervisionados — antes fechava todos da empresa.
+  const aclUser = await User.findByPk(userId);
+  const walletResult = await GetUserPersonalTagContactIds(Number(userId), Number(companyId));
+  const canViewAllUsers =
+    aclUser?.super === true ||
+    aclUser?.profile === "admin" ||
+    (aclUser ? await hasPermissionAsync(aclUser, "tickets.view-all-users") : false);
+
+  const whereScope: any = { companyId, status };
+  if (!canViewAllUsers) {
+    const managedUserIds = walletResult.managedUserIds || [];
+    whereScope[Op.or] = [
+      { userId: Number(userId) },
+      { userId: null },
+      ...(managedUserIds.length > 0 ? [{ userId: { [Op.in]: managedUserIds } }] : [])
+    ];
+  }
+
   const { rows: tickets } = await Ticket.findAndCountAll({
-    where: { companyId: companyId, status: status },
+    where: whereScope,
     order: [["updatedAt", "DESC"]]
   });
 
@@ -965,6 +1003,18 @@ export const triggerFlow = async (
   const { ticketId } = req.params;
   const { flowId, force } = req.body as { flowId?: number; force?: boolean };
   const { companyId, id: userId } = req.user;
+
+  const [ticketForAcl, aclUser] = await Promise.all([
+    Ticket.findOne({
+      where: { id: ticketId, companyId },
+      attributes: ["id", "userId", "whatsappId", "contactId"]
+    }),
+    User.findByPk(userId)
+  ]);
+  if (!ticketForAcl) {
+    throw new AppError("ERR_NO_TICKET_FOUND", 404);
+  }
+  await assertTicketVisibility(ticketForAcl, aclUser, companyId);
 
   const ticket = await TriggerFlowService({
     ticketId,

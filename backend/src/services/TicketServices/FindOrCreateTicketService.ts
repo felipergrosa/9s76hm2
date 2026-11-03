@@ -13,6 +13,7 @@ import CompaniesSettings from "../../models/CompaniesSettings";
 import CreateLogTicketService from "./CreateLogTicketService";
 import AppError from "../../errors/AppError";
 import { ticketEventBus } from "./TicketEventBus";
+import userCanAccessConnection from "../../helpers/userCanAccessConnection";
 import {
   getWorkShiftWindowForReference,
   isWithinWorkShiftWindow
@@ -71,7 +72,7 @@ const resolveClosedTicketReuse = async ({
       id: reopenUserId,
       companyId
     },
-    attributes: ["id", "startWork", "endWork"]
+    attributes: ["id", "startWork", "endWork", "super", "allowedConnectionIds"]
   });
 
   if (!responsibleUser) {
@@ -79,6 +80,17 @@ const resolveClosedTicketReuse = async ({
       shouldReuse: false,
       reopenUserId,
       reason: "responsible-user-not-found"
+    };
+  }
+
+  // Conexão é fronteira dura: o atendente anterior sem acesso à conexão do
+  // ticket não pode herdá-lo — reabre sem dono (pending) em vez de criar
+  // um ticket "órfão" invisível para o próprio dono.
+  if (!userCanAccessConnection(responsibleUser, ticket.whatsappId)) {
+    return {
+      shouldReuse: true,
+      reopenUserId: null,
+      reason: "responsible-user-no-connection-access"
     };
   }
 
@@ -345,7 +357,8 @@ const FindOrCreateTicketService = async (
         }
 
         await ticket.update({
-          status: shouldActivateBot ? "bot" : "open",
+          // Sem usuário elegível volta para pending (lane de quem tem a conexão)
+          status: shouldActivateBot ? "bot" : reopenUserId ? "open" : "pending",
           isBot: shouldActivateBot,
           unreadMessages,
           userId: shouldActivateBot ? null : reopenUserId
@@ -621,8 +634,11 @@ const FindOrCreateTicketService = async (
       const walletOwners = await contact.getWalletOwners();
 
       if (walletOwners && walletOwners.length > 0) {
-        // Buscar primeiro usuário online
-        const onlineOwner = walletOwners.find(u => u.online);
+        // Buscar primeiro usuário online COM acesso à conexão do ticket —
+        // dono da carteira sem a conexão não pode receber o ticket (órfão).
+        const onlineOwner = walletOwners.find(
+          u => u.online && userCanAccessConnection(u, whatsapp.id)
+        );
 
         if (onlineOwner) {
           ticketData.status = (!isImported && !isNil(settings?.enableLGPD)
@@ -684,8 +700,17 @@ const FindOrCreateTicketService = async (
   }
 
   if (userId != 0 && !isNil(userId)) {
-    //Determina qual o atendente desse ticket.
-    await ticket.update({ userId: userId });
+    //Determina qual o atendente desse ticket — só se ele puder acessar a conexão.
+    const assignee = await User.findByPk(userId, {
+      attributes: ["id", "super", "allowedConnectionIds"]
+    });
+    if (userCanAccessConnection(assignee, ticket.whatsappId)) {
+      await ticket.update({ userId: userId });
+    } else {
+      logger.warn(
+        `[FindOrCreateTicket] Atribuição ignorada: user ${userId} sem acesso à conexão ${ticket.whatsappId} (ticket ${ticket.id})`
+      );
+    }
   }
 
   ticket = await ShowTicketService(ticket.id, companyId);

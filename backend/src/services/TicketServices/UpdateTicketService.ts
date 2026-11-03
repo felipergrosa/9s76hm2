@@ -7,6 +7,7 @@ import Ticket from "../../models/Ticket";
 import { ticketEventBus } from "./TicketEventBus";
 import Queue from "../../models/Queue";
 import ShowTicketService from "./ShowTicketService";
+import userCanAccessConnection from "../../helpers/userCanAccessConnection";
 import ShowWhatsAppService from "../WhatsappService/ShowWhatsAppService";
 import SendWhatsAppMessage from "../WbotServices/SendWhatsAppMessage";
 import FindOrCreateATicketTrakingService from "./FindOrCreateATicketTrakingService";
@@ -167,6 +168,11 @@ const UpdateTicketService = async ({
       const targetUser = await User.findOne({ where: { id: userId, companyId } });
       if (!targetUser) {
         throw new AppError("ERR_NO_USER_FOUND", 404);
+      }
+      // Conexão é fronteira dura: não atribui ticket a usuário sem acesso à
+      // conexão dele — evita "órfão" (dono que não enxerga o próprio ticket).
+      if (!userCanAccessConnection(targetUser, ticket.whatsappId)) {
+        throw new AppError("ERR_USER_NO_CONNECTION_ACCESS", 403);
       }
     }
 

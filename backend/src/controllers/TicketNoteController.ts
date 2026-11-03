@@ -43,12 +43,13 @@ type QueryFilteredNotes = {
 
 export const index = async (req: Request, res: Response): Promise<Response> => {
   const { searchParam, pageNumber } = req.query as IndexQuery;
-  const { companyId } = req.user;
+  const { companyId, id: userId } = req.user;
 
   const { ticketNotes, count, hasMore } = await ListTicketNotesService({
     searchParam,
     pageNumber,
-    companyId
+    companyId,
+    user: await User.findByPk(userId)
   });
 
   return res.json({ ticketNotes, count, hasMore });
@@ -81,6 +82,9 @@ export const store = async (req: Request, res: Response): Promise<Response> => {
     if (!ticket) {
       throw new AppError("ERR_NO_TICKET_FOUND", 404);
     }
+    // Trava de visibilidade: não anota em ticket alheio
+    const aclUser = await User.findByPk(userId);
+    await assertTicketVisibility(ticket, aclUser, companyId);
   }
   if (newTicketNote.contactId) {
     const contact = await Contact.findOne({ where: { id: newTicketNote.contactId, companyId } });
@@ -104,6 +108,20 @@ export const show = async (req: Request, res: Response): Promise<Response> => {
 
   const ticketNote = await ShowTicketNoteService(id, companyId);
 
+  // Trava de visibilidade via ticket da nota
+  if (ticketNote?.ticketId) {
+    const [ticket, aclUser] = await Promise.all([
+      Ticket.findOne({
+        where: { id: ticketNote.ticketId, companyId },
+        attributes: ["id", "userId", "whatsappId", "contactId"]
+      }),
+      User.findByPk(req.user.id)
+    ]);
+    if (ticket) {
+      await assertTicketVisibility(ticket, aclUser, companyId);
+    }
+  }
+
   return res.status(200).json(ticketNote);
 };
 
@@ -122,6 +140,23 @@ export const update = async (
     await schema.validate(ticketNote);
   } catch (err) {
     throw new AppError(err.message);
+  }
+
+  // Trava de visibilidade via ticket da nota antes de alterar
+  if (ticketNote.id) {
+    const existingNote = await ShowTicketNoteService(ticketNote.id, companyId);
+    if (existingNote?.ticketId) {
+      const [ticket, aclUser] = await Promise.all([
+        Ticket.findOne({
+          where: { id: existingNote.ticketId, companyId },
+          attributes: ["id", "userId", "whatsappId", "contactId"]
+        }),
+        User.findByPk(req.user.id)
+      ]);
+      if (ticket) {
+        await assertTicketVisibility(ticket, aclUser, companyId);
+      }
+    }
   }
 
   const recordUpdated = await UpdateTicketNoteService(ticketNote, companyId);
@@ -173,6 +208,9 @@ export const findFilteredList = async (
 
     return res.status(200).json(notes);
   } catch (e) {
+    if (e instanceof AppError) {
+      return res.status(e.statusCode).json({ message: e.message });
+    }
     return res.status(500).json({ message: e });
   }
 };

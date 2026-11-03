@@ -42,6 +42,19 @@ export function RatingBox({ rating }) {
     />
 }
 
+const AVATAR_COLORS = ["#3598dc", "#32c5d2", "#26c281", "#8e44ad", "#e7505a", "#f39c12"];
+
+// Avatar circular com iniciais do atendente (cor estável por id/nome)
+const AttendantAvatar = ({ name, id }) => {
+    const initial = (name || "?").trim().charAt(0).toUpperCase();
+    const color = AVATAR_COLORS[(id || initial.charCodeAt(0)) % AVATAR_COLORS.length];
+    return (
+        <span className="bento-avatar" style={{ background: color }}>
+            {initial}
+        </span>
+    );
+};
+
 export default function TableAttendantsStatus(props) {
     const { loading, attendants } = props
     const classes = useStyles();
@@ -49,11 +62,20 @@ export default function TableAttendantsStatus(props) {
     function renderList() {
         return attendants.map((a, k) => (
             <TableRow key={k}>
-                <TableCell>{a.name}</TableCell>
+                <TableCell>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                        <AttendantAvatar name={a.name} id={a.id} />
+                        {a.name}
+                    </span>
+                </TableCell>
                 {/* <TableCell align="center" title="1 - Insatisfeito, 2 - Satisfeito, 3 - Muito Satisfeito" className={classes.pointer}>
                     <RatingBox rating={a.rating} />
                 </TableCell> */}
-                <TableCell align="center">{a.rating}</TableCell>
+                <TableCell align="center">
+                    {Number(a.rating) > 0
+                        ? <span className="bento-badge bento-badge--success">{a.rating}</span>
+                        : <span className="bento-badge bento-badge--muted">—</span>}
+                </TableCell>
                 <TableCell align="center">{a.countRating}</TableCell>
                 <TableCell align="center">{a.tickets}</TableCell>
                 <TableCell align="center">{formatTime(a.avgWaitTime, 2)}</TableCell>

@@ -3,6 +3,7 @@
 import { QueryTypes } from "sequelize";
 import * as _ from "lodash";
 import sequelize from "../../database";
+import User from "../../models/User";
 
 export interface DashboardData {
   tickets: any[];
@@ -36,7 +37,6 @@ export default async function ListTicketsServiceReport(
 
   const onlyRated = params.onlyRated === "true" ? true : false;
   let query = "";
-  console.log(params)
   if (onlyRated) {
    query = `
 
@@ -129,6 +129,25 @@ export default async function ListTicketsServiceReport(
   -- filterPeriod`;
   }
   let where = `where t."companyId" = ${companyId}`;
+
+  // Ghost mode + conexão: o relatório expõe lastMessage/contato — tickets de
+  // usuários isPrivate e de conexões não permitidas ficam fora (mesma regra
+  // do ListTicketsService). Antes vazavam para quem tinha reports.view.
+  const reportUser = await User.findByPk(params.userId);
+  if (reportUser && !reportUser.super) {
+    const allowedConnectionIds = reportUser.allowedConnectionIds || [];
+    if (allowedConnectionIds.length > 0) {
+      where += ` and t."whatsappId" in (${allowedConnectionIds.map(Number).join(",")})`;
+    }
+  }
+  const privateUsers = await User.findAll({
+    where: { companyId, isPrivate: true },
+    attributes: ["id"]
+  });
+  const privateUserIds = privateUsers.map(u => u.id);
+  if (privateUserIds.length > 0) {
+    where += ` and (t."userId" not in (${privateUserIds.join(",")}) or t."userId" = ${Number(params.userId)} or t."userId" is null)`;
+  }
 
   // Restrição de carteira (não-admin / supervisor): limitar por contatos da carteira OU tickets atribuídos a usuários permitidos
   if (

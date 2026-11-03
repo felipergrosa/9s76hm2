@@ -1,15 +1,20 @@
 /* eslint-disable import/no-extraneous-dependencies */
 /* eslint-disable camelcase */
-import { QueryTypes } from "sequelize";
+import { Op, QueryTypes } from "sequelize";
 import * as _ from "lodash";
 import sequelize from "../../database";
 import path from "path";
+import Ticket from "../../models/Ticket";
+import Contact from "../../models/Contact";
 const fs = require('fs');
 
 
 export interface DashboardData {
   counters: any;
   attendants: [];
+  channels?: { channel: string; count: number }[];
+  previous?: any;
+  recentTickets?: any[];
 }
 
 export interface Params {
@@ -59,6 +64,7 @@ export default async function DashboardDataService(
     ),
     counters as (
       select
+        (select count(distinct "ticketId") from traking) "totalTickets",
         (select avg("supportTime") from traking where "supportTime" > 0) "avgSupportTime",
         (select avg("waitTime") from traking where "waitTime" > 0) "avgWaitTime",        
         (select count(id) from traking where finished) "supportFinished",
@@ -187,6 +193,102 @@ export default async function DashboardDataService(
     type: QueryTypes.SELECT,
     plain: true
   });
+
+  const hasPeriod = Boolean(params.date_from && params.date_to);
+  const periodFrom = `${params.date_from} 00:00:00`;
+  const periodTo = `${params.date_to} 23:59:59`;
+
+  // Distribuição de conversas por canal no período
+  const channels: { channel: string; count: number }[] = await sequelize.query(
+    `select coalesce(nullif(t.channel, ''), 'whatsapp') "channel",
+            count(*)::int "count"
+       from "Tickets" t
+      where t."companyId" = ?
+        ${hasPeriod ? 'and t."createdAt" between ? and ?' : ""}
+      group by 1
+      order by "count" desc`,
+    {
+      replacements: hasPeriod ? [companyId, periodFrom, periodTo] : [companyId],
+      type: QueryTypes.SELECT
+    }
+  );
+  responseData.channels = channels;
+
+  // Comparativo com o período anterior de mesmo tamanho (para os deltas dos KPIs)
+  if (hasPeriod) {
+    const msDay = 86400000;
+    const from = new Date(`${params.date_from}T00:00:00`);
+    const to = new Date(`${params.date_to}T00:00:00`);
+    const lenDays = Math.max(1, Math.round((to.getTime() - from.getTime()) / msDay) + 1);
+    const prevTo = new Date(from.getTime() - msDay);
+    const prevFrom = new Date(prevTo.getTime() - (lenDays - 1) * msDay);
+    const fmt = (d: Date) => d.toISOString().slice(0, 10);
+    const prevFromStr = `${fmt(prevFrom)} 00:00:00`;
+    const prevToStr = `${fmt(prevTo)} 23:59:59`;
+
+    const prevRows: any[] = await sequelize.query(
+      `with prev as (
+        select
+          t.id "ticketId",
+          t."contactId",
+          (t.status = 'closed') "finished",
+          coalesce((
+            (date_part('day', age(coalesce(tt."closedAt",tt."finishedAt"))) * 24 * 60) +
+            (date_part('hour', age(coalesce(tt."closedAt",tt."finishedAt"), tt."startedAt")) * 60) +
+            (date_part('minutes', age(coalesce(tt."closedAt",tt."finishedAt"), tt."startedAt")))
+          ), 0) "supportTime",
+          coalesce((
+            (date_part('day', age( tt."queuedAt", tt."startedAt")) * 24 * 60) +
+            (date_part('hour', age(tt."queuedAt", tt."startedAt")) * 60) +
+            (date_part('minutes', age(tt."queuedAt", tt."startedAt")))
+          ), 0) "waitTime"
+        from "TicketTraking" tt
+        inner join "Tickets" t on t.id = tt."ticketId"
+        where tt."companyId" = ? and t."createdAt" between ? and ?
+      )
+      select
+        (select count(distinct "ticketId") from prev) "totalTickets",
+        (select count(*) from prev where finished) "supportFinished",
+        (select avg("waitTime") from prev where "waitTime" > 0) "avgWaitTime",
+        (select avg("supportTime") from prev where "supportTime" > 0) "avgSupportTime",
+        (select count(*) from (
+          select p."contactId"
+            from prev p
+            inner join "Contacts" ct1 on ct1.id = p."contactId"
+           where ct1."createdAt" between ? and ?
+           group by p."contactId"
+          having count(*) = 1
+        ) l) "leads"`,
+      {
+        replacements: [companyId, prevFromStr, prevToStr, prevFromStr, prevToStr],
+        type: QueryTypes.SELECT,
+        plain: true
+      }
+    );
+    responseData.previous = prevRows || {};
+  }
+
+  // Histórico recente: últimos tickets atualizados com última mensagem e canal
+  const recentTickets = await Ticket.findAll({
+    where: {
+      companyId: Number(companyId),
+      isGroup: false,
+      ...(hasPeriod
+        ? { createdAt: { [Op.between]: [periodFrom, periodTo] } }
+        : {})
+    },
+    include: [
+      {
+        model: Contact,
+        as: "contact",
+        attributes: ["id", "name", "number", "profilePicUrl"]
+      }
+    ],
+    attributes: ["id", "channel", "lastMessage", "status", "updatedAt"],
+    order: [["updatedAt", "DESC"]],
+    limit: 6
+  });
+  responseData.recentTickets = recentTickets.map(t => t.toJSON());
 
   return responseData;
 }

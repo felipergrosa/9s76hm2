@@ -108,6 +108,7 @@ const messages = {
           activeAttendants: "Atendentes Ativos",
           finalized: "Finalizados",
           newContacts: "Novos Contatos",
+          conversations: "Conversas",
           totalReceivedMessages: "Mensagens Recebidas",
           totalSentMessages: "Mensagens Enviadas",
           averageServiceTime: "T.M. de Atendimento",
@@ -135,6 +136,14 @@ const messages = {
         date: {
           initialDate: "Data Inicial",
           finalDate: "Data Final",
+        },
+        channels: {
+          title: "Conversas por canal",
+          conversations: "conversas",
+        },
+        recent: {
+          title: "Histórico recente",
+          yesterday: "Ontem",
         },
         licence: {
           available: "Disponível até",

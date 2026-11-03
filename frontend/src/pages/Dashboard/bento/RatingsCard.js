@@ -6,7 +6,7 @@ import { i18n } from "../../../translate/i18n";
 // Substitui o card-resumo da antiga tab "Avaliações".
 const RatingsCard = ({ className = "", counters = {}, loading }) => {
   const minis = [
-    { label: i18n.t("dashboard.assessments.totalCalls"), value: counters.tickets || 0 },
+    { label: i18n.t("dashboard.assessments.totalCalls"), value: counters.totalTickets || 0 },
     { label: i18n.t("dashboard.assessments.ratedCalls"), value: counters.withRating || 0 },
     {
       label: i18n.t("dashboard.assessments.evaluationIndex"),

@@ -13,6 +13,9 @@ import ContactTag from "../../models/ContactTag";
 import TicketTag from "../../models/TicketTag";
 import logger from "../../utils/logger";
 import { Op } from "sequelize";
+import GetUserPersonalTagContactIds from "../../helpers/GetUserPersonalTagContactIds";
+import { hasPermissionAsync } from "../../helpers/PermissionAdapter";
+import userCanAccessConnection from "../../helpers/userCanAccessConnection";
 
 interface BulkProcessOptions {
   ticketIds: number[];
@@ -140,11 +143,63 @@ const BulkProcessTicketsService = async (
     }
   }
 
-  // Buscar tickets válidos
+  // Escopo de visibilidade do requisitante: bulk só processa tickets que o
+  // usuário pode ver — antes ticketIds arbitrários de outros atendentes eram
+  // aceitos se o usuário tinha a permissão granular da ação.
+  const walletResult = await GetUserPersonalTagContactIds(Number(userId), companyId);
+  const canViewAllUsers =
+    user.super === true ||
+    user.profile === "admin" ||
+    (await hasPermissionAsync(user, "tickets.view-all-users"));
+  const isExcludeSupervisor =
+    walletResult.supervisorViewMode === "exclude" &&
+    (walletResult.excludedUserIds?.length ?? 0) > 0;
+
+  const visibilityConditions: any[] = [];
+  if (isExcludeSupervisor) {
+    visibilityConditions.push({
+      [Op.or]: [
+        { userId: { [Op.notIn]: walletResult.excludedUserIds } },
+        { userId: Number(userId) },
+        { userId: null }
+      ]
+    });
+  } else if (!canViewAllUsers) {
+    const managedUserIds = walletResult.managedUserIds || [];
+    visibilityConditions.push({
+      [Op.or]: [
+        { userId: Number(userId) },
+        { userId: null },
+        ...(managedUserIds.length > 0
+          ? [{ userId: { [Op.in]: managedUserIds } }]
+          : [])
+      ]
+    });
+  }
+  if (!user.super && (user.allowedConnectionIds || []).length > 0) {
+    visibilityConditions.push({ whatsappId: { [Op.in]: user.allowedConnectionIds } });
+  }
+  const privateUsers = await User.findAll({
+    where: { companyId, isPrivate: true },
+    attributes: ["id"]
+  });
+  const privateUserIds = privateUsers.map(u => u.id);
+  if (privateUserIds.length > 0) {
+    visibilityConditions.push({
+      [Op.or]: [
+        { userId: { [Op.notIn]: privateUserIds } },
+        { userId: Number(userId) },
+        { userId: null }
+      ]
+    });
+  }
+
+  // Buscar tickets válidos (restritos ao escopo de visibilidade)
   const tickets = await Ticket.findAll({
     where: {
       id: { [Op.in]: ticketIds },
-      companyId
+      companyId,
+      ...(visibilityConditions.length > 0 ? { [Op.and]: visibilityConditions } : {})
     },
     include: [
       {
@@ -157,6 +212,31 @@ const BulkProcessTicketsService = async (
 
   if (tickets.length === 0) {
     throw new AppError("Nenhum ticket válido encontrado", 404);
+  }
+
+  // Conexão é fronteira dura: o atendente de destino precisa ter acesso a
+  // TODAS as conexões dos tickets alvo — senão criaria "órfãos".
+  if (assignedUserId) {
+    const assignee = await User.findOne({
+      where: { id: assignedUserId, companyId },
+      attributes: ["id", "super", "allowedConnectionIds", "name"]
+    });
+    if (!assignee) {
+      throw new AppError("Usuário de destino não encontrado", 404);
+    }
+    const distinctConns = [
+      ...new Set(tickets.map(t => t.whatsappId).filter(Boolean))
+    ];
+    if (
+      distinctConns.some(
+        (wId: number) => !userCanAccessConnection(assignee, wId)
+      )
+    ) {
+      throw new AppError(
+        `O usuário ${assignee.name} não tem acesso a todas as conexões dos tickets selecionados`,
+        403
+      );
+    }
   }
 
   logger.info(`[BulkProcess] Iniciando processamento de ${tickets.length} tickets`);

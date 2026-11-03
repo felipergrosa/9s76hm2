@@ -963,6 +963,10 @@ export const store = async (req: Request, res: Response): Promise<Response> => {
     }
   }
 
+  // Trava canônica: não envia mensagem em ticket de outro atendente
+  // (checava conexão, mas não dono). Fail-closed se o usuário não resolve.
+  await assertTicketVisibility(ticket, requestUser, companyId);
+
   if (ticket.whatsappId) {
     await SetTicketMessagesAsRead(ticket);
   }

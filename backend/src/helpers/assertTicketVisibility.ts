@@ -25,6 +25,10 @@ const assertTicketVisibility = async (
   user: User,
   companyId: number
 ): Promise<void> => {
+  // Fail-closed: sem usuário resolvido, ninguém vê
+  if (!user) {
+    throw new AppError("FORBIDDEN_TICKET_ACCESS", 403);
+  }
   const userId = Number(user.id);
   const ownerId = ticket.userId ? Number(ticket.userId) : null;
 

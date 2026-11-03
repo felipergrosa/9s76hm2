@@ -10,6 +10,7 @@ import FindOrCreateTicketService from "./FindOrCreateTicketService";
 import ShowTicketService from "./ShowTicketService";
 import Ticket from "../../models/Ticket";
 import User from "../../models/User";
+import userCanAccessConnection from "../../helpers/userCanAccessConnection";
 
 interface Request {
   contactId: number;
@@ -55,6 +56,18 @@ const CreateTicketService = async ({
   }
   if (!defaultWhatsapp)
     defaultWhatsapp = await GetDefaultWhatsApp(whatsapp?.id, companyId, userIdNumber || undefined);
+
+  // Conexão é fronteira dura: não cria ticket atribuído a usuário sem acesso
+  // à conexão dele — evita "órfão" (dono que não enxerga o próprio ticket).
+  if (userIdNumber && defaultWhatsapp?.id) {
+    const targetUser = await User.findOne({
+      where: { id: userIdNumber, companyId },
+      attributes: ["id", "super", "allowedConnectionIds"]
+    });
+    if (!userCanAccessConnection(targetUser, defaultWhatsapp.id)) {
+      throw new AppError("ERR_USER_NO_CONNECTION_ACCESS", 403);
+    }
+  }
 
   const contact = await ShowContactService(contactId, companyId);
   const isGroup = contact.isGroup;

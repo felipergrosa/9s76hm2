@@ -3,12 +3,14 @@ import {
     Chart as ChartJS,
     CategoryScale,
     LinearScale,
-    BarElement,
+    PointElement,
+    LineElement,
+    Filler,
     Title,
     Tooltip,
     Legend,
 } from 'chart.js';
-import { Bar } from 'react-chartjs-2';
+import { Line } from 'react-chartjs-2';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import brLocale from 'date-fns/locale/pt-BR';
 import { DatePicker, LocalizationProvider } from '@mui/x-date-pickers';
@@ -26,7 +28,9 @@ import { useTheme } from '@material-ui/core';
 ChartJS.register(
     CategoryScale,
     LinearScale,
-    BarElement,
+    PointElement,
+    LineElement,
+    Filler,
     Title,
     Tooltip,
     Legend
@@ -100,6 +104,8 @@ export const ChartsDate = () => {
                     color: isDarkMode ? '#bdbdbd' : '#757575',
                     maxRotation: 30,
                     minRotation: 30,
+                    autoSkip: true,
+                    maxTicksLimit: 12,
                 },
             },
             y: {
@@ -116,6 +122,16 @@ export const ChartsDate = () => {
         },
     };
 
+    // Gradiente vertical sob a linha (estilo "area chart" do mock)
+    const areaGradient = (context) => {
+        const { ctx, chartArea } = context.chart;
+        if (!chartArea) return getColorWithOpacity(theme.palette.primary.main, 0.15);
+        const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+        gradient.addColorStop(0, getColorWithOpacity(theme.palette.primary.main, 0.30));
+        gradient.addColorStop(1, getColorWithOpacity(theme.palette.primary.main, 0.02));
+        return gradient;
+    };
+
     // Dados do gráfico com cores adaptadas ao tema
     const dataCharts = {
         labels: ticketsData?.data.length > 0 ? ticketsData.data.map((item) => (
@@ -124,12 +140,16 @@ export const ChartsDate = () => {
         datasets: [
             {
                 data: ticketsData?.data.length > 0 ? ticketsData.data.map(item => item.total) : [],
-                backgroundColor: getColorWithOpacity(theme.palette.primary.main, 0.8),
-                hoverBackgroundColor: theme.palette.primary.main,
-                borderWidth: 0,
-                borderRadius: 4,
-                barThickness: 30,
-                maxBarThickness: 40,
+                borderColor: theme.palette.primary.main,
+                backgroundColor: areaGradient,
+                fill: true,
+                tension: 0.4,
+                borderWidth: 2.5,
+                pointRadius: 0,
+                pointHoverRadius: 5,
+                pointHoverBackgroundColor: theme.palette.primary.main,
+                pointHoverBorderColor: '#fff',
+                pointHoverBorderWidth: 2,
             },
         ],
     };
@@ -235,7 +255,7 @@ export const ChartsDate = () => {
                 </div>
             ) : (
                 <div style={styles.chartContainer}>
-                    <Bar options={options} data={dataCharts} />
+                    <Line options={options} data={dataCharts} />
                 </div>
             )}
         </Paper>

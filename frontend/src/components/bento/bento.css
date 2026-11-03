@@ -340,6 +340,242 @@
   fill: var(--text, #1e293b);
 }
 
+/* ── Trend badge (↑/↓ vs período anterior) ────────────────── */
+.bento-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bento-trend svg { flex-shrink: 0; }
+
+.bento-trend.is-up { color: #16a34a; }
+.bento-trend.is-down { color: #dc2626; }
+
+.bento-trend-label {
+  font-weight: 500;
+  color: var(--text-muted, #94a3b8);
+  font-size: 0.68rem;
+}
+
+/* ── Donut de canais: legenda com logo ─────────────────────── */
+.bento-channels {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.bento-channels-donut {
+  position: relative;
+  width: 170px;
+  height: 170px;
+  flex-shrink: 0;
+  margin: 0 auto;
+}
+
+.bento-channels-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  text-align: center;
+}
+
+.bento-channels-center strong {
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text, #1e293b);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.bento-channels-center span {
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted, #64748b);
+}
+
+.bento-channels-legend {
+  flex: 1;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bento-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+  min-width: 0;
+}
+
+.bento-channel-logo {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  overflow: hidden;
+}
+
+.bento-channel-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bento-channel-name {
+  flex: 1;
+  font-weight: 600;
+  color: var(--text, #1e293b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bento-channel-value {
+  font-weight: 700;
+  color: var(--text-muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Histórico recente ─────────────────────────────────────── */
+.bento-recent-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.bento-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border, #eef2f7);
+  min-width: 0;
+}
+
+.bento-recent-row:last-child { border-bottom: none; }
+
+.bento-recent-avatar {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+}
+
+.bento-recent-avatar img,
+.bento-recent-avatar .bento-avatar-dot {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.bento-recent-avatar .bento-avatar-dot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+}
+
+.bento-recent-channel {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  border: 2px solid var(--card, #fff);
+  overflow: hidden;
+}
+
+.bento-recent-channel img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bento-recent-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.bento-recent-name {
+  display: block;
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--text, #1e293b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bento-recent-msg {
+  display: block;
+  font-size: 0.74rem;
+  color: var(--text-muted, #64748b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bento-recent-time {
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted, #94a3b8);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Badge pill (taxa/status) ──────────────────────────────── */
+.bento-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bento-badge--success { background: rgba(34, 197, 94, 0.14); color: #16a34a; }
+.bento-badge--muted { background: var(--card-elevated, #f1f5f9); color: var(--text-muted, #64748b); }
+
+/* ── Avatar colorido por iniciais ──────────────────────────── */
+.bento-avatar {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #fff;
+  vertical-align: middle;
+}
+
 /* ── Embed: achata Paper/Card MUI internos para superfície única ── */
 /* !importants vencem os estilos inline dos componentes legados (v4/v5) */
 .bento-embed .MuiPaper-root,
