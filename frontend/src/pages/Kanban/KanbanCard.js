@@ -90,11 +90,15 @@ const useStyles = makeStyles(theme => ({
   badge: {
     fontSize: "0.7rem",
     height: 20,
+    lineHeight: "20px",
     padding: "0 6px",
     borderRadius: 4,
     fontWeight: 600,
-    display: "flex",
-    alignItems: "center",
+    display: "inline-block",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    maxWidth: "100%",
   },
   queueTag: {
     backgroundColor: theme.palette.action.selected,
@@ -210,6 +214,7 @@ const useStyles = makeStyles(theme => ({
   },
   tagContainer: {
     display: "flex",
+    flexWrap: "wrap",
     gap: 4,
     width: "100%",
     justifyContent: "center",

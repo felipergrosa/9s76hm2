@@ -15,7 +15,7 @@ import usePermissions from "../../hooks/usePermissions";
 import { 
   Tooltip, Typography, IconButton, InputBase, Select, MenuItem, FormControl, InputLabel,
   Dialog, DialogTitle, DialogContent, DialogContentText, DialogActions, Button,
-  TextField, Chip, CircularProgress, InputAdornment, Box
+  TextField, Chip, CircularProgress, InputAdornment, Box, Badge
 } from "@material-ui/core";
 
 
@@ -940,14 +940,14 @@ const Kanban = () => {
 
           {hasPermission("tags.create") && (
             <Tooltip title="Nova fase">
-              <IconButton className={classes.actionButton} color="primary" onClick={openAddLane}>
+              <IconButton className={classes.actionButton} onClick={openAddLane}>
                 <Add />
               </IconButton>
             </Tooltip>
           )}
 
           <Tooltip title={i18n.t('kanban.resetColumns')}>
-            <IconButton className={classes.actionButton} color="primary" onClick={handleResetHiddenLanes}>
+            <IconButton className={classes.actionButton} onClick={handleResetHiddenLanes}>
               <Refresh />
             </IconButton>
           </Tooltip>
@@ -958,38 +958,21 @@ const Kanban = () => {
             </IconButton>
           </Tooltip>
 
-          {/* Toggle "SLA atrasado": filtra só cards vencidos */}
+          {/* Toggle "SLA atrasado": só ícone + contador estilo notificação */}
           <Tooltip title={i18n.t('kanban.slaFilterTooltip')}>
-            <Chip
-              icon={<Warning style={{ fontSize: 16 }} />}
-              label={`${i18n.t('kanban.slaFilter')} (${slaOverdueCount})`}
-              size="small"
-              clickable
-              onClick={() => setSlaOnly(v => !v)}
-              variant={slaOnly ? "default" : "outlined"}
-              style={slaOnly
-                ? (theme.mode === 'light'
-                  ? { background: "#fdecea", color: "#b71c1c", fontWeight: 700 }
-                  : { background: "rgba(239,83,80,0.25)", color: "#ef9a9a", fontWeight: 700 })
-                : {}}
-            />
+            <IconButton className={classes.actionButton} onClick={() => setSlaOnly(v => !v)}>
+              <Badge badgeContent={slaOverdueCount} color="error" invisible={slaOverdueCount === 0}>
+                <Warning style={{ fontSize: 18, color: slaOnly ? theme.palette.error.main : theme.palette.text.secondary }} />
+              </Badge>
+            </IconButton>
           </Tooltip>
 
           {/* Toggle modo compacto/expandido (persistido em localStorage) */}
           <Tooltip title={i18n.t('kanban.compactMode')}>
-            <IconButton
-              className={classes.actionButton}
-              color={compactMode ? "primary" : "default"}
-              onClick={() => setCompactMode(v => !v)}
-            >
+            <IconButton className={classes.actionButton} onClick={() => setCompactMode(v => !v)}>
               {compactMode ? <ViewAgenda /> : <ViewCompact />}
             </IconButton>
           </Tooltip>
-
-          {/* Hint discreto dos atalhos (some no mobile) */}
-          <Typography variant="caption" color="textSecondary" className={classes.shortcutsHint}>
-            {i18n.t('kanban.shortcutsHint')}
-          </Typography>
         </motion.div>
       </div>
 
