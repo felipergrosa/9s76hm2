@@ -102,6 +102,8 @@ export interface ScraperFilters {
   // cnpj (enrich)
   cnpjs?: string[];
   // cnpj_search (discovery)
+  // "parecidos com": CNPJ de referência → herda CNAE/UF/cidade e exclui a própria raiz
+  seedCnpj?: string;
   cnae?: MultiValue;
   naturezaJuridica?: MultiValue;
   situacao?: MultiValue;

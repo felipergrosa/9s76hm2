@@ -1261,6 +1261,7 @@ export default function LeadScraper() {
   // CNPJ discovery mode
   const [cnpjMode, setCnpjMode] = useState("search"); // "enrich" | "search" — Pesquisa Avançada como padrão
   const [srKeyword, setSrKeyword] = useState("");
+  const [srSeedCnpj, setSrSeedCnpj] = useState(""); // "parecidos com" (lookalike)
   const [srCnae, setSrCnae] = useState([]);   // { code, label }[]
   const [srNj, setSrNj] = useState([]);        // { code, label }[] — Natureza Jurídica
   const [srSituacao, setSrSituacao] = useState(["ATIVA"]);
@@ -1399,13 +1400,19 @@ export default function LeadScraper() {
   };
 
   const startCnpjSearchJob = async () => {
-    if (!srKeyword.trim() && !srUf.length && !srMunicipio.some(m => m.trim())) {
-      toast.warning("Informe ao menos: palavra-chave no nome, UF ou município.");
+    const seedDigits = srSeedCnpj.replace(/D/g, "");
+    if (seedDigits && seedDigits.length !== 14) {
+      toast.warning("CNPJ de referência precisa ter 14 dígitos.");
+      return;
+    }
+    if (!seedDigits && !srKeyword.trim() && !srUf.length && !srMunicipio.some(m => m.trim())) {
+      toast.warning("Informe ao menos: CNPJ de referência, palavra-chave no nome, UF ou município.");
       return;
     }
     setLoading(true);
     try {
       const filters = {
+        seedCnpj: seedDigits || undefined,
         keyword: srKeyword.trim() || undefined,
         cnae: srCnae?.length ? srCnae.map(o => o.code) : undefined,
         naturezaJuridica: srNj?.length ? srNj.map(o => o.code) : undefined,
@@ -2415,6 +2422,14 @@ export default function LeadScraper() {
                     Pesquisa por nome da empresa + UF → enriquece CNAE, telefone, e-mail via cnpj.ws.
                     Requer <strong>BRASILIO_TOKEN</strong> no .env.
                   </Box>
+
+                  <TextField
+                    label="Buscar parecidos com CNPJ" placeholder="ex: 59.201.801/0001-68"
+                    value={srSeedCnpj} onChange={e => setSrSeedCnpj(e.target.value)}
+                    variant="outlined" size="small"
+                    helperText="Concorrentes/semelhantes: mesmo CNAE principal e cidade do CNPJ informado (campos abaixo refinam)"
+                    className={classes.fullRow}
+                  />
 
                   <TextField
                     label="Palavra-chave no nome da empresa *" placeholder="ex: academia, padaria, farmácia"
