@@ -414,8 +414,10 @@ export const getWbotOrRecover = async (
     logger.debug(`[getWbotOrRecover] Erro ao checar DB para ${whatsappId}: ${dbErr?.message}`);
   }
 
-  const isReconnecting = reconnectingWhatsapps.get(whatsappId);
-  
+  // Usa getWbotIsReconnecting() (e não o Map cru) para que flags stale sejam limpas;
+  // senão uma flag presa faz o recovery nunca ser disparado.
+  const isReconnecting = getWbotIsReconnecting(whatsappId);
+
   logger.info(`[getWbotOrRecover] Sessão ${whatsappId} não encontrada. ` +
     `Reconectando: ${isReconnecting ? "SIM" : "NÃO"}. Aguardando até ${maxWaitMs}ms.`);
 
@@ -451,7 +453,22 @@ export const getWbotOrRecover = async (
  * Dispara o processo de recovery de uma sessão.
  * Busca o WhatsApp no banco e inicia a sessão.
  */
-const triggerSessionRecovery = async (whatsappId: number): Promise<void> => {
+// Recoveries em andamento por whatsappId — deduplica chamadas concorrentes
+// (ex.: vários jobs de campanha pedindo a mesma sessão ao mesmo tempo)
+const recoveryInFlight = new Map<number, Promise<void>>();
+
+const triggerSessionRecovery = (whatsappId: number): Promise<void> => {
+  const inFlight = recoveryInFlight.get(whatsappId);
+  if (inFlight) return inFlight;
+
+  const p = doTriggerSessionRecovery(whatsappId).finally(() => {
+    recoveryInFlight.delete(whatsappId);
+  });
+  recoveryInFlight.set(whatsappId, p);
+  return p;
+};
+
+const doTriggerSessionRecovery = async (whatsappId: number): Promise<void> => {
   try {
     // Marcar como reconectando ANTES de iniciar
     // getWbotIsReconnecting() limpa flags stale (> 2min) automaticamente
@@ -497,10 +514,16 @@ const triggerSessionRecovery = async (whatsappId: number): Promise<void> => {
     
     // Importar dinamicamente para evitar dependência circular
     const { StartWhatsAppSession } = await import("../services/WbotServices/StartWhatsAppSessionUnified");
-    await StartWhatsAppSession(whatsapp, whatsapp.companyId);
-    
-    logger.info(`[triggerSessionRecovery] StartWhatsAppSession completado para ${whatsappId}`);
+
+    // CRÍTICO: limpar a flag ANTES de chamar StartWhatsAppSession — ele checa
+    // getWbotIsReconnecting() e retornaria "Ignorando chamada duplicada" por causa
+    // da flag setada aqui mesmo, deixando o recovery auto-bloqueado para sempre.
+    // A deduplicação de chamadas concorrentes fica a cargo de recoveryInFlight.
+    reconnectingWhatsapps.delete(whatsappId);
     clearTimeout(safetyTimeout);
+    await StartWhatsAppSession(whatsapp, whatsapp.companyId);
+
+    logger.info(`[triggerSessionRecovery] StartWhatsAppSession completado para ${whatsappId}`);
     // NOTA: A flag reconnectingWhatsapps será limpa quando connection === "open"
   } catch (err: any) {
     logger.error(`[triggerSessionRecovery] Erro ao recuperar sessão ${whatsappId}: ${err?.message}`);

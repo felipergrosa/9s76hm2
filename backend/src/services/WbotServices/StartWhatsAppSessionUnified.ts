@@ -9,6 +9,41 @@ import logger from "../../utils/logger";
 import * as Sentry from "@sentry/node";
 import sanitizeWhatsapp from "../../helpers/sanitizeWhatsapp";
 
+// Retry quando o lock é negado. Caso típico: redeploy do Swarm — o container
+// antigo deixa o lock no Redis (TTL 180s) e o novo container sobe antes dele
+// expirar. Sem retry a sessão nunca era iniciada e campanhas ficavam presas.
+const LOCK_DENIED_RETRY_MS = 190_000; // > LOCK_TTL_SECONDS (180s) do wbotMutex
+const LOCK_DENIED_MAX_RETRIES = 5;
+const lockDeniedRetries = new Map<number, number>();
+
+const scheduleLockDeniedRetry = (whatsappId: number, companyId: number): void => {
+  const attempt = (lockDeniedRetries.get(whatsappId) || 0) + 1;
+  if (attempt > LOCK_DENIED_MAX_RETRIES) {
+    logger.error(`[StartSession] Lock para whatsappId=${whatsappId} negado ${LOCK_DENIED_MAX_RETRIES}x; desistindo do retry automático.`);
+    lockDeniedRetries.delete(whatsappId);
+    return;
+  }
+  lockDeniedRetries.set(whatsappId, attempt);
+  logger.info(`[StartSession] Retry ${attempt}/${LOCK_DENIED_MAX_RETRIES} para whatsappId=${whatsappId} em ${LOCK_DENIED_RETRY_MS / 1000}s (aguardando lock expirar).`);
+
+  setTimeout(async () => {
+    try {
+      if (getWbotSessionExists(whatsappId)) {
+        lockDeniedRetries.delete(whatsappId);
+        return;
+      }
+      const fresh = await Whatsapp.findByPk(whatsappId);
+      if (!fresh || fresh.status === "DISCONNECTED" || fresh.status === "PENDING") {
+        lockDeniedRetries.delete(whatsappId);
+        return;
+      }
+      await StartWhatsAppSessionUnified(fresh, companyId);
+    } catch (err: any) {
+      logger.error(`[StartSession] Erro no retry de lock para whatsappId=${whatsappId}: ${err?.message}`);
+    }
+  }, LOCK_DENIED_RETRY_MS);
+};
+
 /**
  * Inicia sessão WhatsApp usando adapters (Baileys ou Official API)
  * Versão unificada que detecta automaticamente o tipo de canal
@@ -56,8 +91,10 @@ export const StartWhatsAppSessionUnified = async (
       const hasLock = await acquireWbotLock(whatsapp.id, "StartWhatsAppSessionUnified-Baileys");
       if (!hasLock) {
         logger.warn(`[StartSession] Lock negado para whatsappId=${whatsapp.id}; outra instância controla a sessão.`);
+        scheduleLockDeniedRetry(whatsapp.id, companyId);
         return;
       }
+      lockDeniedRetries.delete(whatsapp.id);
 
       await whatsapp.update({ status: "OPENING" });
 
