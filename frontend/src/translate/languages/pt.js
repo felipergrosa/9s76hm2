@@ -1556,6 +1556,9 @@ const messages = {
           conversionRate: "Conversão",
           firstContact: "Primeiro Contato",
           noAdId: "Sem ID",
+          spend: "Gasto",
+          costPerLead: "Custo/lead",
+          campaign: "Campanha / Conjunto",
         },
         buttons: {
           filter: "Aplicar Filtro",

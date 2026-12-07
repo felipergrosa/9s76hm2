@@ -59,6 +59,7 @@ import SendTemplateToContact from "./services/MetaServices/SendTemplateToContact
 import WhatsappTemplate from "./models/WhatsappTemplate";
 import GetTemplateDefinition from "./services/MetaServices/GetTemplateDefinition";
 import { getSendCostBrl, SyncAllWabaPricing } from "./services/MetaServices/WabaPricingService";
+import { sendPendingCtwaConversions } from "./services/AdsServices/CtwaAttributionService";
 import MapTemplateParameters from "./services/MetaServices/MapTemplateParameters";
 import CreateMessageService from "./services/MessageServices/CreateMessageService";
 import { buildOfficialPreviewData } from "./utils/officialMessagePreview";
@@ -3706,6 +3707,20 @@ async function handleWabaPricingSync() {
   job.start();
 }
 
+// Conversions API (CTWA): envia à Meta os tickets de anúncio fechados.
+// A cada 10 min — o fechamento acontece por vários caminhos, o job cobre todos.
+async function handleCtwaConversions() {
+  const job = new CronJob('0 */10 * * * *', async () => {
+    try {
+      const sent = await sendPendingCtwaConversions();
+      if (sent) logger.info(`[CTWA] ${sent} conversões enviadas à Conversions API`);
+    } catch (e: any) {
+      logger.error(`[CTWA] Falha no envio de conversões: ${e.message}`);
+    }
+  }, null, false, 'America/Sao_Paulo');
+  job.start();
+}
+
 // Healthcheck diário dos tokens Meta (Facebook/Instagram) via debug_token.
 // Desconecta conexões com token inválido ou expirando em <7d; nunca reativa.
 async function handleMetaTokenHealthCheck() {
@@ -3824,6 +3839,7 @@ handleWhatsapp();
 handleProcessLanes();
 handleCloseTicketsAutomatic();
 handleWabaPricingSync();
+handleCtwaConversions();
 handleMetaTokenHealthCheck();
 handleBirthdayGreetings();
 

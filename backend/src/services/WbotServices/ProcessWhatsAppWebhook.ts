@@ -27,6 +27,7 @@ import { sessionWindowRenewalQueue } from "../../queues";
 import CampaignShipping from "../../models/CampaignShipping";
 import removeCampaignMarkerTags from "../../helpers/removeCampaignMarkerTags";
 import { Op } from "sequelize";
+import { enrichCtwaTicket } from "../AdsServices/CtwaAttributionService";
 
 // Lock mechanism para evitar race conditions na criação de contatos/tickets
 const contactLocks = new Map<string, { mutex: Mutex; users: number }>();
@@ -253,6 +254,8 @@ const persistCtwaReferral = async (ticket: Ticket, message: any): Promise<void> 
     logger.info(
       `[WebhookProcessor] Atribuição CTWA gravada no ticket ${ticket.id}: adId=${referral.adId}`
     );
+    // Campanha/conjunto/anúncio + etiqueta via Marketing API (sem await)
+    enrichCtwaTicket(ticket);
   } catch (err: any) {
     logger.warn(
       `[WebhookProcessor] Erro ao gravar CTWA no ticket ${ticket?.id}: ${err.message}`

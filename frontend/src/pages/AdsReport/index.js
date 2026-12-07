@@ -96,6 +96,15 @@ const formatDateTime = (value) =>
 
 const formatRate = (value) => `${Number(value || 0).toFixed(1)}%`;
 
+// Gasto vem na moeda da conta de anúncio — só número, sem símbolo
+const formatMoney = (value) =>
+  value === null || value === undefined
+    ? "-"
+    : Number(value).toLocaleString("pt-BR", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+
 const AdsReport = () => {
   const classes = useStyles();
 
@@ -263,6 +272,9 @@ const AdsReport = () => {
                       {i18n.t("adsReport.table.ad")}
                     </TableCell>
                     <TableCell align="left">
+                      {i18n.t("adsReport.table.campaign")}
+                    </TableCell>
+                    <TableCell align="left">
                       {i18n.t("adsReport.table.adId")}
                     </TableCell>
                     <TableCell align="center">
@@ -275,13 +287,19 @@ const AdsReport = () => {
                       {i18n.t("adsReport.table.conversionRate")}
                     </TableCell>
                     <TableCell align="center">
+                      {i18n.t("adsReport.table.spend")}
+                    </TableCell>
+                    <TableCell align="center">
+                      {i18n.t("adsReport.table.costPerLead")}
+                    </TableCell>
+                    <TableCell align="center">
                       {i18n.t("adsReport.table.firstContact")}
                     </TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
                   {loading ? (
-                    <TableRowSkeleton columns={6} />
+                    <TableRowSkeleton columns={9} />
                   ) : (
                     <>
                       {ads.map((ad, index) => (
@@ -289,9 +307,16 @@ const AdsReport = () => {
                           <TableCell
                             align="left"
                             className={classes.headlineCell}
-                            title={ad.headline || ""}
+                            title={ad.adName || ad.headline || ""}
                           >
-                            {ad.headline || "-"}
+                            {ad.adName || ad.headline || "-"}
+                          </TableCell>
+                          <TableCell
+                            align="left"
+                            className={classes.headlineCell}
+                            title={[ad.campaignName, ad.adsetName].filter(Boolean).join(" / ")}
+                          >
+                            {[ad.campaignName, ad.adsetName].filter(Boolean).join(" / ") || "-"}
                           </TableCell>
                           <TableCell align="left" className={classes.adIdCell}>
                             {ad.adId || i18n.t("adsReport.table.noAdId")}
@@ -302,13 +327,19 @@ const AdsReport = () => {
                             {formatRate(ad.conversionRate)}
                           </TableCell>
                           <TableCell align="center">
+                            {formatMoney(ad.spend)}
+                          </TableCell>
+                          <TableCell align="center">
+                            {formatMoney(ad.costPerLead)}
+                          </TableCell>
+                          <TableCell align="center">
                             {formatDateTime(ad.firstContactAt)}
                           </TableCell>
                         </TableRow>
                       ))}
                       {!loading && ads.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={6} align="center">
+                          <TableCell colSpan={9} align="center">
                             {i18n.t("adsReport.empty")}
                           </TableCell>
                         </TableRow>

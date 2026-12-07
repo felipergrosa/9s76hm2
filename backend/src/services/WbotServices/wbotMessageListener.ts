@@ -27,8 +27,13 @@ import {
   downloadContentFromMessage,
   AnyMessageContent,
   generateWAMessageContent,
-  generateWAMessageFromContent
+  generateWAMessageFromContent,
+  normalizeMessageContent
 } from "@whiskeysockets/baileys";
+import {
+  extractBaileysCtwa,
+  persistCtwaAttribution
+} from "../AdsServices/CtwaAttributionService";
 import Contact from "../../models/Contact";
 import Ticket from "../../models/Ticket";
 import Message from "../../models/Message";
@@ -5965,6 +5970,15 @@ const handleMessage = async (
         throw err;
       }
     });
+
+    // Atribuição CTWA: lead que chegou por anúncio Click-to-WhatsApp
+    // (contextInfo.externalAdReply). Só no ticket individual, mensagem do contato.
+    if (!msg.key.fromMe && !groupContact) {
+      await persistCtwaAttribution(
+        ticket,
+        extractBaileysCtwa(normalizeMessageContent(msg.message))
+      );
+    }
 
     // Se o ticket está em status "campaign" e o contato respondeu, mover para fluxo normal
     if (ticket.status === "campaign" && !msg.key.fromMe) {

@@ -273,6 +273,9 @@ const messages = {
           conversionRate: "Dönüşüm",
           firstContact: "İlk Temas",
           noAdId: "ID yok",
+          spend: "Harcama",
+          costPerLead: "Lead başı maliyet",
+          campaign: "Kampanya / Reklam seti",
         },
         buttons: {
           filter: "Filtreyi Uygula",

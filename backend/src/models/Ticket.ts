@@ -235,6 +235,23 @@ class Ticket extends Model<Ticket> {
 
   @Column
   adHeadline: string;
+
+  // Nomes resolvidos via Marketing API (GET /{adId}) — ver CtwaAttributionService
+  @Column
+  campaignName: string;
+
+  @Column
+  adsetName: string;
+
+  @Column
+  adName: string;
+
+  @Column
+  adAccountId: string;
+
+  // Evento de conversão já enviado à Conversions API (dedupe)
+  @Column
+  ctwaConversionSentAt: Date;
 }
 
 export default Ticket;
