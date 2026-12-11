@@ -7,6 +7,18 @@ import ShowWhatsAppService from "./ShowWhatsAppService";
 import { serviceCache } from "../../utils/serviceCache";
 import { resolveMetaChannelCredentials } from "./metaChannelCredentials";
 import AssociateWhatsappQueue from "./AssociateWhatsappQueue";
+import { WhatsAppFactory } from "../../libs/whatsapp";
+
+// Preserva segredos sanitizados no GET quando o frontend os reenvia vazios na edição
+const keepSecretIfBlank = (
+  incoming: string | undefined,
+  current: string | null | undefined
+): string | null | undefined => {
+  if (typeof incoming === "string" && incoming.trim()) {
+    return incoming.trim();
+  }
+  return current;
+};
 
 interface WhatsappData {
   name?: string;
@@ -73,6 +85,12 @@ interface WhatsappData {
   devicePlatform?: "android" | "ios" | "web";
   // Proxy dedicado da conexão (http(s):// ou socks5://)
   proxyUrl?: string;
+  // Campos da API Oficial do WhatsApp (WABA)
+  wabaPhoneNumberId?: string;
+  wabaAccessToken?: string;
+  wabaBusinessAccountId?: string;
+  wabaWebhookVerifyToken?: string;
+  wabaTwoFactorPin?: string;
 }
 
 interface Request {
@@ -164,7 +182,13 @@ const UpdateWhatsAppService = async ({
     // Plataforma do dispositivo
     devicePlatform,
     // Proxy dedicado
-    proxyUrl
+    proxyUrl,
+    // Campos da API Oficial (WABA)
+    wabaPhoneNumberId,
+    wabaAccessToken,
+    wabaBusinessAccountId,
+    wabaWebhookVerifyToken,
+    wabaTwoFactorPin
   } = whatsappData;
 
   const normalizedColor = typeof color === "string" && color.trim()
@@ -258,17 +282,23 @@ const UpdateWhatsAppService = async ({
     channel: channel || whatsapp.channel,
     channelType: channelType || whatsapp.channelType,
     facebookUserId: facebookUserId || whatsapp.facebookUserId,
-    facebookUserToken: metaResolved.facebookUserToken || whatsapp.facebookUserToken,
+    facebookUserToken: keepSecretIfBlank(metaResolved.facebookUserToken, whatsapp.facebookUserToken),
     facebookPageUserId: metaResolved.facebookPageUserId || whatsapp.facebookPageUserId,
-    tokenMeta: tokenMeta || whatsapp.tokenMeta,
-    // Campos Meta (Facebook/Instagram)
-    metaAppId,
-    metaAppSecret,
-    metaAccessToken,
-    metaPageId,
-    metaPageAccessToken,
-    metaWebhookVerifyToken,
-    instagramAccountId,
+    tokenMeta: keepSecretIfBlank(tokenMeta, whatsapp.tokenMeta),
+    // Campos Meta (Facebook/Instagram) — preservam valores atuais quando em branco
+    metaAppId: typeof metaAppId === "undefined" ? whatsapp.metaAppId : metaAppId,
+    metaAppSecret: keepSecretIfBlank(metaAppSecret, whatsapp.metaAppSecret),
+    metaAccessToken: keepSecretIfBlank(metaAccessToken, whatsapp.metaAccessToken),
+    metaPageId: typeof metaPageId === "undefined" ? whatsapp.metaPageId : metaPageId,
+    metaPageAccessToken: keepSecretIfBlank(metaPageAccessToken, whatsapp.metaPageAccessToken),
+    metaWebhookVerifyToken: keepSecretIfBlank(metaWebhookVerifyToken, whatsapp.metaWebhookVerifyToken),
+    instagramAccountId: typeof instagramAccountId === "undefined" ? whatsapp.instagramAccountId : instagramAccountId,
+    // Campos API Oficial (WABA) — segredos preservados quando em branco
+    wabaPhoneNumberId: typeof wabaPhoneNumberId === "undefined" ? whatsapp.wabaPhoneNumberId : wabaPhoneNumberId,
+    wabaBusinessAccountId: typeof wabaBusinessAccountId === "undefined" ? whatsapp.wabaBusinessAccountId : wabaBusinessAccountId,
+    wabaAccessToken: keepSecretIfBlank(wabaAccessToken, whatsapp.wabaAccessToken),
+    wabaWebhookVerifyToken: keepSecretIfBlank(wabaWebhookVerifyToken, whatsapp.wabaWebhookVerifyToken),
+    wabaTwoFactorPin: keepSecretIfBlank(wabaTwoFactorPin, whatsapp.wabaTwoFactorPin),
     contactTagId,
     syncOnTicketOpen,
     // Mensagem de renovação de janela 24h (API Oficial)
@@ -295,6 +325,11 @@ const UpdateWhatsAppService = async ({
 
   if (!requestQR) {
     await AssociateWhatsappQueue(whatsapp, queueIds);
+  }
+
+  // Invalida adapter em cache para recarregar tokens/credenciais atualizados
+  if ((channelType || whatsapp.channelType) === "official") {
+    WhatsAppFactory.removeAdapter(whatsapp.id);
   }
 
   return { whatsapp, oldDefaultWhatsapp };

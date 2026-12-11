@@ -608,7 +608,7 @@ async function processIncomingMessage(
         whatsappId: whatsapp.id,
         checkProfilePic: true
       });
-      logger.info(`[WebhookProcessor] Contato resolvido: id=${contact.id}, number=${contact.number}`);
+      logger.info(`[WebhookProcessor] Contato resolvido: id=${contact?.id}, number=${contact?.number}`);
     } catch (e: any) {
       logger.error(`[WebhookProcessor] Erro ao criar/atualizar contato: ${e.message}`);
       throw e;

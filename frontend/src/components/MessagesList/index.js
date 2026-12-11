@@ -182,6 +182,36 @@ const parseLegacyLinkPreviewBody = (body) => {
   };
 };
 
+// Baileys: anúncio (externalAdReply) pode vir em qualquer tipo de conteúdo
+// (texto, imagem, vídeo), inclusive embrulhado em ephemeral/viewOnce
+const findExternalAdReply = (content, depth = 0) => {
+  if (!content || typeof content !== "object" || depth > 3) return null;
+  for (const value of Object.values(content)) {
+    if (!value || typeof value !== "object") continue;
+    if (value.contextInfo?.externalAdReply) return value.contextInfo.externalAdReply;
+    if (value.message) {
+      const nested = findExternalAdReply(value.message, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return null;
+};
+
+// API oficial: anúncio Click-to-WhatsApp chega em message.referral
+// (headline/body/thumbnail_url/image_url/source_url) — mapeado para o
+// mesmo formato do externalAdReply do Baileys
+// ponytail: thumbnail_url/image_url são URLs assinadas da CDN da Meta e
+// expiram; se precisar de preview permanente, baixar a mídia no webhook.
+const referralToAdReply = (referral) =>
+  referral
+    ? {
+        sourceUrl: referral.source_url,
+        title: referral.headline,
+        body: referral.body,
+        thumbnailUrl: referral.thumbnail_url || referral.image_url,
+      }
+    : null;
+
 const extractLinkPreviewData = (message) => {
   const payload = safeJsonParse(message?.dataJson);
   const customPreview = payload?.__linkPreview;
@@ -189,6 +219,8 @@ const extractLinkPreviewData = (message) => {
   const externalAdReply =
     extendedTextMessage?.contextInfo?.externalAdReply ||
     payload?.message?.listResponseMessage?.contextInfo?.externalAdReply ||
+    findExternalAdReply(payload?.message) ||
+    referralToAdReply(payload?.message?.referral) ||
     null;
   const legacyPreview = parseLegacyLinkPreviewBody(message?.body);
 
@@ -218,6 +250,7 @@ const extractLinkPreviewData = (message) => {
     customPreview?.image ||
     externalAdReply?.jpegThumbnail ||
     externalAdReply?.thumbnail ||
+    externalAdReply?.thumbnailUrl ||
     extendedTextMessage?.jpegThumbnail ||
     legacyPreview?.image
   );

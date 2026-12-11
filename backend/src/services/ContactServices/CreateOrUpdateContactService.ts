@@ -749,51 +749,62 @@ const CreateOrUpdateContactService = async ({
           }
         }
       }
-    } else if (channels.some(c => ['facebook', 'instagram'].includes(c))) {
-      // Mesma proteção ao criar via outros canais
-      {
-        const incomingName = (name || "").trim();
-        const effectiveName = incomingName && incomingName !== number ? incomingName : number;
-        try {
-          contact = await Contact.create({
-            ...contactData,
-            name: effectiveName,
-            channels,
-            whatsappId,
-            canonicalNumber: isGroup ? null : number
-          });
-          createContact = true;
-        } catch (error) {
-          if (error instanceof UniqueConstraintError) {
-            logger.debug(
-              { number, companyId, remoteJid },
-              "CreateOrUpdateContactService: contato já existe (constraint) — reutilizando."
-            );
-            contact = await Contact.findOne({
-              where: {
-                companyId,
-                [Op.or]: [
-                  { canonicalNumber: number },
-                  { number },
-                  remoteJid ? { remoteJid } : {}
-                ]
-              }
-            });
-            if (contact) {
-              await contact.update({
-                ...contactData,
-                name: contact.name || effectiveName,
-                channels,
-                whatsappId,
-                canonicalNumber: isGroup ? null : number
-              });
-              createContact = false;
-            } else {
-              throw error;
+    } else {
+      // Canais sem socket Baileys (API Oficial do WhatsApp, Facebook, Instagram, API externa)
+      const settings = await CompaniesSettings.findOne({ where: { companyId } });
+      const acceptAudio = settings?.acceptAudioMessageContact === "enabled";
+      const isWhatsappChannel = channels.includes("whatsapp");
+      const newRemoteJid =
+        remoteJid ||
+        (isWhatsappChannel
+          ? (isGroup ? `${rawNumber}@g.us` : `${number}@s.whatsapp.net`)
+          : undefined);
+
+      const incomingName = (name || "").trim();
+      const effectiveName = incomingName && incomingName !== number ? incomingName : number;
+      try {
+        contact = await Contact.create({
+          ...contactData,
+          name: effectiveName,
+          channels,
+          acceptAudioMessage: isWhatsappChannel ? acceptAudio : false,
+          remoteJid: newRemoteJid,
+          whatsappId,
+          canonicalNumber: isGroup ? null : number
+        });
+        createContact = true;
+      } catch (error) {
+        if (error instanceof UniqueConstraintError) {
+          logger.debug(
+            { number, companyId, remoteJid: newRemoteJid },
+            "CreateOrUpdateContactService: contato já existe (constraint) — reutilizando."
+          );
+          contact = await Contact.findOne({
+            where: {
+              companyId,
+              [Op.or]: [
+                { canonicalNumber: number },
+                { number },
+                newRemoteJid ? { remoteJid: newRemoteJid } : {}
+              ]
             }
+          });
+          if (contact) {
+            await contact.update({
+              ...contactData,
+              name: contact.name || effectiveName,
+              channels,
+              acceptAudioMessage: isWhatsappChannel ? acceptAudio : contact.acceptAudioMessage,
+              remoteJid: newRemoteJid || contact.remoteJid,
+              whatsappId,
+              canonicalNumber: isGroup ? null : number
+            });
+            createContact = false;
           } else {
             throw error;
           }
+        } else {
+          throw error;
         }
       }
     }
@@ -838,6 +849,10 @@ const CreateOrUpdateContactService = async ({
         await contact.reload();
         shouldEmitUpdate = true; // Avatar atualizado (facebook/instagram)
       }
+    }
+
+    if (!contact) {
+      throw new Error(`Contato não encontrado ou criado para number=${number}, companyId=${companyId}`);
     }
 
     // Aplica tag automática configurada na conexão

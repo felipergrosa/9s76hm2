@@ -104,7 +104,7 @@ const useStyles = makeStyles((theme) => ({
   },
 }));
 
-const SessionSchema = Yup.object().shape({
+const buildSessionSchema = (isEditing) => Yup.object().shape({
   name: Yup.string()
     .min(2, "Parâmetros incompletos!")
     .max(50, "Parâmetros acima do esperado!")
@@ -118,9 +118,12 @@ const SessionSchema = Yup.object().shape({
     then: Yup.string().required("Phone Number ID é obrigatório para API Oficial"),
     otherwise: Yup.string().nullable()
   }),
+  // Na edição o token não volta no GET (sanitizeWhatsapp); em branco mantém o atual
   wabaAccessToken: Yup.string().when("channelType", {
     is: "official",
-    then: Yup.string().required("Access Token é obrigatório para API Oficial"),
+    then: isEditing
+      ? Yup.string().nullable()
+      : Yup.string().required("Access Token é obrigatório para API Oficial"),
     otherwise: Yup.string().nullable()
   }),
   wabaBusinessAccountId: Yup.string().when("channelType", {
@@ -134,6 +137,10 @@ const SessionSchema = Yup.object().shape({
 });
 
 const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
+  const validationSchema = React.useMemo(
+    () => buildSessionSchema(Boolean(whatsAppId)),
+    [whatsAppId]
+  );
   const classes = useStyles();
   const [autoToken, setAutoToken] = useState("");
   const { tags } = useTags();
@@ -264,12 +271,26 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
     const fetchWhatsAppData = async () => {
       try {
         const { data } = await api.get(`/whatsapp/${whatsAppId}`);
-        setWhatsApp(prev => ({ ...prev, ...data }));
+        setWhatsApp(prev => ({
+          ...prev,
+          ...data,
+          color: data.color || "#25D366"
+        }));
 
-        // Carregar filas associadas
-        if (data.WhatsappQueue) {
-          setSelectedQueueIds(data.WhatsappQueue.map(wq => wq.queueId));
-        }
+        // Carregar filas associadas (ShowWhatsAppService retorna `queues`)
+        const queueIdsFromApi = Array.isArray(data.WhatsappQueue)
+          ? data.WhatsappQueue.map(wq => wq.queueId)
+          : Array.isArray(data.queues)
+            ? data.queues.map(q => q.id)
+            : [];
+        setSelectedQueueIds(queueIdsFromApi);
+
+        // Hidratar integração, prompt, fluxos e anexo de boas-vindas
+        setSelectedIntegration(data.integrationId || null);
+        setSelectedPrompt(data.promptId || null);
+        setFlowIdWelcome(data.flowIdWelcome || null);
+        setFlowIdNotPhrase(data.flowIdNotPhrase || null);
+        setAttachmentName(data.greetingMediaAttachment || "");
 
         // Carregar schedules se existirem
         if (data.schedules) {
@@ -473,11 +494,25 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
     delete whatsappData["queues"];
     delete whatsappData["session"];
 
-    // proxyUrl é write-only (sanitizado no GET): só envia quando preenchido.
-    // Em branco mantém o valor atual; para limpar, usar a API com proxyUrl: "".
-    if (!values.proxyUrl || !String(values.proxyUrl).trim()) {
-      delete whatsappData["proxyUrl"];
-    }
+    // Segredos write-only (sanitizados no GET): só envia quando preenchidos.
+    // Em branco preservam os valores atuais no banco.
+    const writeOnlySecretFields = [
+      "proxyUrl",
+      "wabaAccessToken",
+      "wabaWebhookVerifyToken",
+      "wabaTwoFactorPin",
+      "metaAppSecret",
+      "metaAccessToken",
+      "metaPageAccessToken",
+      "metaWebhookVerifyToken",
+      "facebookUserToken",
+      "tokenMeta"
+    ];
+    writeOnlySecretFields.forEach((field) => {
+      if (!values[field] || !String(values[field]).trim()) {
+        delete whatsappData[field];
+      }
+    });
 
     // telegramBotToken é write-only e só viaja pelo endpoint dedicado
     // /telegram-setup (valida no getMe e registra o webhook no Telegram).
@@ -493,7 +528,7 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
           formData.append("file", attachment);
           await api.post(`/whatsapp/${whatsAppId}/media-upload`, formData);
         }
-        if (!attachmentName && (whatsApp.greetingMediaAttachment !== null)) {
+        if (!attachmentName && Boolean(whatsApp.greetingMediaAttachment)) {
           await api.delete(`/whatsapp/${whatsAppId}/media-upload`);
         }
       } else {
@@ -558,6 +593,12 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
   const handleClose = () => {
     onClose();
     setWhatsApp(initialState);
+    setSelectedQueueIds([]);
+    setSelectedIntegration(null);
+    setSelectedPrompt(null);
+    setFlowIdWelcome(undefined);
+    setFlowIdNotPhrase(undefined);
+    setSyncOnTicketOpen(false);
     // inputFileRef.current.value = null
     setAttachment(null)
     setAttachmentName("")
@@ -597,7 +638,7 @@ const WhatsAppModal = ({ open, onClose, whatsAppId, initialChannelType }) => {
         <Formik
           initialValues={whatsApp}
           enableReinitialize={true}
-          validationSchema={SessionSchema}
+          validationSchema={validationSchema}
           onSubmit={(values, actions) => {
             setTimeout(() => {
               handleSaveWhatsApp(values);

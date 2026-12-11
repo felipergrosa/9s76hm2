@@ -172,7 +172,9 @@ const OfficialAPIFields = ({ values, errors, touched, setFieldValue, whatsAppId 
             helperText={
               touched.wabaWebhookVerifyToken && errors.wabaWebhookVerifyToken
                 ? errors.wabaWebhookVerifyToken
-                : "Token personalizado para validação do webhook (criar valor único)"
+                : whatsAppId
+                  ? "Oculto por segurança. Deixe em branco para manter o atual ou digite um novo"
+                  : "Token personalizado para validação do webhook (criar valor único)"
             }
             variant="outlined"
             margin="dense"
@@ -192,7 +194,9 @@ const OfficialAPIFields = ({ values, errors, touched, setFieldValue, whatsAppId 
             helperText={
               touched.wabaTwoFactorPin && errors.wabaTwoFactorPin
                 ? errors.wabaTwoFactorPin
-                : "PIN de 6 dígitos configurado no Gestor do WhatsApp (obrigatório para produção)"
+                : whatsAppId
+                  ? "Oculto por segurança. Deixe em branco para manter o PIN atual"
+                  : "PIN de 6 dígitos configurado no Gestor do WhatsApp (obrigatório para produção)"
             }
             variant="outlined"
             margin="dense"
@@ -233,7 +237,9 @@ const OfficialAPIFields = ({ values, errors, touched, setFieldValue, whatsAppId 
             helperText={
               touched.wabaAccessToken && errors.wabaAccessToken
                 ? errors.wabaAccessToken
-                : "Token de acesso à Graph API (válido por 60 dias)"
+                : whatsAppId
+                  ? "Oculto por segurança. Deixe em branco para manter o token atual ou cole um novo para substituir"
+                  : "Token de acesso à Graph API (válido por 60 dias)"
             }
             variant="outlined"
             margin="dense"
@@ -313,7 +319,10 @@ const OfficialAPIFields = ({ values, errors, touched, setFieldValue, whatsAppId 
             </Typography>
             <Box className={classes.webhookUrlBox}>
               <Typography className={classes.webhookUrl}>
-                {values.wabaWebhookVerifyToken || "(preencha o campo acima)"}
+                {values.wabaWebhookVerifyToken ||
+                  (whatsAppId
+                    ? "(oculto por segurança — preencha acima apenas para alterar)"
+                    : "(preencha o campo acima)")}
               </Typography>
               {values.wabaWebhookVerifyToken && (
                 <Tooltip title={copiedToken ? "Copiado!" : "Copiar Token"}>
