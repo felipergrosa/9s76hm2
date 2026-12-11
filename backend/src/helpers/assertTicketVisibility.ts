@@ -14,7 +14,7 @@ import { withCache } from "../utils/serviceCache";
  * - supervisor modo "exclude" → vê todos exceto os excluídos
  * - supervisor modo "include" → vê os próprios + gerenciados
  * - usuário comum → só os próprios e os sem dono (pending)
- * - carteira (tag pessoal): ticket sem dono só se o contato estiver na carteira
+ * - carteira (tag pessoal): ticket sem dono se contato estiver na carteira ou ainda não tiver tag pessoal (#) de nenhum vendedor
  * - conexão: allowedConnectionIds restringe whatsappId (todos exceto super)
  * - ghost: ticket de usuário isPrivate só para o próprio dono (strict, até admin)
  *
@@ -93,11 +93,40 @@ const assertTicketVisibility = async (
     throw new AppError("FORBIDDEN_TICKET_ACCESS", 403);
   }
 
-  // Ticket sem dono: com restrição de carteira, só contatos da carteira
+  // Ticket sem dono: com restrição de carteira, libera contatos da carteira
+  // OU leads novos sem nenhuma tag pessoal (#) de carteira.
   if (walletResult.hasWalletRestriction) {
     const contactIds = walletResult.contactIds || [];
     if (!contactIds.includes(Number(ticket.contactId))) {
-      throw new AppError("FORBIDDEN_TICKET_ACCESS", 403);
+      const ContactTag = (await import("../models/ContactTag")).default;
+      const Tag = (await import("../models/Tag")).default;
+      const { Op } = await import("sequelize");
+
+      const contactTagRows = await ContactTag.findAll({
+        where: { contactId: ticket.contactId, companyId },
+        attributes: ["tagId"]
+      });
+      const tagIds = contactTagRows.map(ct => ct.tagId).filter(Boolean);
+
+      if (tagIds.length > 0) {
+        const personalTag = await Tag.findOne({
+          where: {
+            id: { [Op.in]: tagIds },
+            companyId,
+            name: {
+              [Op.and]: [
+                { [Op.like]: "#%" },
+                { [Op.notLike]: "##%" }
+              ]
+            }
+          },
+          attributes: ["id"]
+        });
+
+        if (personalTag) {
+          throw new AppError("FORBIDDEN_TICKET_ACCESS", 403);
+        }
+      }
     }
   }
 };

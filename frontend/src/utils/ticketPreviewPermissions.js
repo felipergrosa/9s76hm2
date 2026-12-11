@@ -72,11 +72,15 @@ export const canViewTicketConversation = ({ ticket, user }) => {
       ? ticket.contact.tags
       : [];
 
-    if (contactTags.length === 0) {
+    const personalContactTags = contactTags.filter(
+      tag => typeof tag?.name === "string" && tag.name.startsWith("#") && !tag.name.startsWith("##")
+    );
+
+    if (personalContactTags.length === 0) {
       return true;
     }
 
-    return contactTags.some(tag => allowedContactTags.includes(tag.id));
+    return personalContactTags.some(tag => allowedContactTags.includes(tag.id));
   }
 
   return ticketUserId === currentUserId;

@@ -19,7 +19,7 @@ import removeAccents from "remove-accents";
 
 import FindCompanySettingOneService from "../CompaniesSettings/FindCompanySettingOneService";
 import GetUserPersonalTagContactIds from "../../helpers/GetUserPersonalTagContactIds";
-import walletExistsSql from "../../helpers/walletExistsSql";
+import walletExistsSql, { anyPersonalTagExistsSql } from "../../helpers/walletExistsSql";
 import ListUserGroupPermissionsService from "../UserGroupPermissionServices/ListUserGroupPermissionsService";
 import { withCache } from "../../utils/serviceCache";
 import { hasPermissionAsync } from "../../helpers/PermissionAdapter";
@@ -611,18 +611,30 @@ const ListTicketsService = async ({
   } else if (walletResult.hasWalletRestriction || forceWallet) {
     const allowedContactIds = walletResult.contactIds;
     const allowedUserIds = [userId, ...(walletResult.managedUserIds || [])];
-    
-    // Lógica: contato tem PELO MENOS UMA tag pessoal do usuário
-    // - Tickets com userId permitido: pode ver
-    // - Tickets com contactId permitido: pode ver
+    const walletOrConditions: any[] = [
+      { userId: { [Op.in]: allowedUserIds.length > 0 ? allowedUserIds : [userId] } },
+      { contactId: { [Op.in]: allowedContactIds.length > 0 ? allowedContactIds : [0] } }
+    ];
+
+    // Leads novos sem dono (userId IS NULL) e sem nenhuma tag pessoal (#) de
+    // carteira aparecem para todos os atendentes elegíveis da fila/conexão;
+    // quando o filtro explícito "Minha Carteira" (forceWallet) está ativo,
+    // mantém apenas os contatos da carteira.
+    if (!forceWallet) {
+      walletOrConditions.push({
+        [Op.and]: [
+          { userId: null },
+          literal(`NOT ${anyPersonalTagExistsSql('"Ticket"."contactId"', companyId)}`)
+        ]
+      });
+    }
+
+    // Lógica: contato tem PELO MENOS UMA tag pessoal do usuário OU lead novo sem carteira
     whereCondition = {
       [Op.and]: [
         whereCondition,
         {
-          [Op.or]: [
-            { userId: { [Op.in]: allowedUserIds.length > 0 ? allowedUserIds : [userId] } },
-            { contactId: { [Op.in]: allowedContactIds.length > 0 ? allowedContactIds : [0] } }
-          ]
+          [Op.or]: walletOrConditions
         }
       ]
     } as any;

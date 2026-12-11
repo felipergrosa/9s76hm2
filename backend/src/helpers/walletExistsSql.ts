@@ -45,4 +45,29 @@ export const walletExistsSql = (
     )`;
 };
 
+/**
+ * SQL da condição "contato possui ao menos uma tag pessoal (#, exceto ##)".
+ * Usado para distinguir leads novos/livres (sem nenhuma carteira) de contatos
+ * que já pertencem à carteira de algum atendente.
+ */
+export const anyPersonalTagExistsSql = (
+  contactColumnSql: string,
+  companyId: number
+): string => {
+  const cid = Number(companyId);
+
+  return `
+    EXISTS (
+      SELECT 1
+        FROM "ContactTags" ct
+        JOIN "Tags" tg
+          ON tg."id" = ct."tagId"
+         AND tg."companyId" = ${cid}
+       WHERE ct."contactId" = ${contactColumnSql}
+         AND ct."companyId" = ${cid}
+         AND tg."name" LIKE '#%'
+         AND tg."name" NOT LIKE '##%'
+    )`;
+};
+
 export default walletExistsSql;
