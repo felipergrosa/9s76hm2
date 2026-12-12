@@ -8,7 +8,9 @@ import User from "../../models/User";
 import AppError from "../../errors/AppError";
 import ShowTicketService from "./ShowTicketService";
 import UpdateTicketService from "./UpdateTicketService";
-import SendWhatsAppMessage from "../WbotServices/SendWhatsAppMessage";
+import Whatsapp from "../../models/Whatsapp";
+import Company from "../../models/Company";
+import { createBulkMessageSender, WindowTemplate } from "./BulkMessageSender";
 import ContactTag from "../../models/ContactTag";
 import TicketTag from "../../models/TicketTag";
 import logger from "../../utils/logger";
@@ -26,6 +28,8 @@ interface BulkProcessOptions {
   responseType: 'none' | 'standard' | 'ai' | 'manual';
   responseMessage?: string;
   aiAgentId?: number;
+  // Template por conexão oficial para tickets fora da janela de 24h
+  windowTemplates?: Record<string, WindowTemplate>;
   
   // Opções de Catalogação
   kanbanLaneId?: number;
@@ -41,6 +45,7 @@ interface BulkProcessOptions {
 
 interface TicketProcessResult {
   ticketId: number;
+  contactName?: string;
   success: boolean;
   error?: string;
   actions?: string[];
@@ -67,6 +72,7 @@ const BulkProcessTicketsService = async (
     responseType,
     responseMessage,
     aiAgentId,
+    windowTemplates,
     kanbanLaneId,
     tagIds,
     newStatus,
@@ -204,8 +210,16 @@ const BulkProcessTicketsService = async (
     include: [
       {
         model: Contact,
-        as: "contact",
-        attributes: ["id", "name", "number", "profilePicUrl"]
+        as: "contact"
+      },
+      // Usados no envio (tipo da conexão) e nas variáveis da mensagem
+      { model: Queue, as: "queue", attributes: ["id", "name"] },
+      { model: User, as: "user", attributes: ["id", "name"] },
+      { model: Company, as: "company", attributes: ["id", "name"] },
+      {
+        model: Whatsapp,
+        as: "whatsapp",
+        attributes: ["id", "name", "status", "channelType"]
       }
     ]
   });
@@ -250,6 +264,12 @@ const BulkProcessTicketsService = async (
     startTime
   };
 
+  // "standard" é o nome antigo de "manual" (o modal envia "manual")
+  const sendMessage =
+    (responseType === 'manual' || responseType === 'standard') && responseMessage?.trim()
+      ? createBulkMessageSender({ companyId, body: responseMessage, windowTemplates })
+      : null;
+
   // Processar tickets em lotes de 50
   const batchSize = 50;
   const batches = [];
@@ -267,24 +287,31 @@ const BulkProcessTicketsService = async (
     const batchPromises = batch.map(async (ticket) => {
       const ticketResult: TicketProcessResult = {
         ticketId: ticket.id,
+        contactName: ticket.contact?.name,
         success: false,
         actions: []
       };
+      // Falha de envio não impede as demais alterações, mas o ticket conta como erro
+      let responseError: string | undefined;
 
       try {
         // Declarar variável de controle para emissão de eventos de contato
         let contactUpdated = false;
 
         // 1. Enviar resposta (se configurado)
-        if (responseType === 'standard' && responseMessage) {
+        if (sendMessage) {
           try {
-            await SendWhatsAppMessage({
-              body: responseMessage,
-              ticket
-            });
-            ticketResult.actions?.push('Resposta enviada');
-          } catch (error) {
-            logger.error(`[BulkProcess] Erro ao enviar mensagem para ticket ${ticket.id}:`, error);
+            const outcome = await sendMessage(ticket);
+            ticketResult.actions?.push(
+              {
+                message: 'Resposta enviada',
+                template: 'Template enviado (fora da janela de 24h)',
+                duplicate: 'Contato já incluído no envio por outro ticket'
+              }[outcome]
+            );
+          } catch (error: any) {
+            responseError = error?.message || 'Erro ao enviar mensagem';
+            logger.error(`[BulkProcess] Erro ao enviar mensagem para ticket ${ticket.id}: ${responseError}`);
             ticketResult.actions?.push('Erro ao enviar resposta');
           }
         }
@@ -302,9 +329,11 @@ const BulkProcessTicketsService = async (
             if (aiResult.success) {
               ticketResult.actions?.push('Resposta IA enviada');
             } else {
+              responseError = aiResult.error || 'Erro ao enviar resposta IA';
               ticketResult.actions?.push(`Erro IA: ${aiResult.error}`);
             }
           } catch (error) {
+            responseError = 'Erro ao enviar resposta IA';
             logger.error(`[BulkProcess] Erro ao enviar resposta IA para ticket ${ticket.id}:`, error);
             ticketResult.actions?.push('Erro ao enviar resposta IA');
           }
@@ -535,8 +564,13 @@ const BulkProcessTicketsService = async (
           }
         }
 
-        ticketResult.success = true;
-        result.success++;
+        if (responseError) {
+          ticketResult.error = responseError;
+          result.errors++;
+        } else {
+          ticketResult.success = true;
+          result.success++;
+        }
 
       } catch (error: any) {
         logger.error(`[BulkProcess] Erro ao processar ticket ${ticket.id}:`, error);

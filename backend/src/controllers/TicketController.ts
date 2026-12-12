@@ -729,6 +729,7 @@ export const bulkProcess = async (req: Request, res: Response): Promise<Response
     responseType,
     responseMessage,
     aiAgentId,
+    windowTemplates,
     kanbanLaneId,
     tagIds,
     newStatus,
@@ -748,8 +749,11 @@ export const bulkProcess = async (req: Request, res: Response): Promise<Response
       return res.status(400).json({ error: "responseType inválido" });
     }
 
-    if (responseType === 'standard' && !responseMessage) {
-      return res.status(400).json({ error: "responseMessage é obrigatório quando responseType é 'standard'" });
+    if (
+      ['standard', 'manual'].includes(responseType) &&
+      (typeof responseMessage !== "string" || !responseMessage.trim())
+    ) {
+      return res.status(400).json({ error: "Digite a mensagem de resposta" });
     }
 
     if (responseType === 'ai' && !aiAgentId) {
@@ -781,13 +785,14 @@ export const bulkProcess = async (req: Request, res: Response): Promise<Response
     // Importar service dinamicamente para evitar circular dependency
     const BulkProcessTicketsService = (await import("../services/TicketServices/BulkProcessTicketsService")).default;
 
-    const result = await BulkProcessTicketsService({
+    const processing = BulkProcessTicketsService({
       ticketIds,
       companyId,
       userId: Number(currentUserId),
       responseType,
       responseMessage,
       aiAgentId,
+      windowTemplates: windowTemplates || undefined,
       kanbanLaneId,
       tagIds,
       newStatus,
@@ -796,6 +801,21 @@ export const bulkProcess = async (req: Request, res: Response): Promise<Response
       queueId,
       assignedUserId: userId ? Number(userId) : undefined // Usuário para atribuir tickets
     });
+
+    // O envio é espaçado por conexão e pode passar do timeout do navegador (30s).
+    // Erros de validação saem nos primeiros instantes; lotes longos continuam em
+    // segundo plano e o resultado chega pelo evento bulk-process-complete.
+    const result = await Promise.race([
+      processing,
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 15000))
+    ]);
+
+    if (!result) {
+      processing.catch(error =>
+        console.error("[BulkProcess] Erro em segundo plano:", error)
+      );
+      return res.status(202).json({ background: true });
+    }
 
     return res.status(200).json(result);
   } catch (error: any) {

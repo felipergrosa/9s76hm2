@@ -54,6 +54,7 @@ import api from '../../services/api';
 import { AuthContext } from '../../context/Auth/AuthContext';
 import { i18n } from '../../translate/i18n';
 import usePermissions from '../../hooks/usePermissions';
+import WindowTemplateSelect from './WindowTemplateSelect';
 
 const useStyles = makeStyles((theme) => ({
   dialog: {
@@ -175,6 +176,8 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
   // Opções de processamento
   const [responseType, setResponseType] = useState('none');
   const [responseMessage, setResponseMessage] = useState('');
+  // Template por conexão oficial (whatsappId) para tickets fora da janela de 24h
+  const [windowTemplates, setWindowTemplates] = useState({});
   const [aiAgentId, setAiAgentId] = useState('');
   const [aiAgents, setAiAgents] = useState([]);
   const [selectedTags, setSelectedTags] = useState([]);
@@ -194,6 +197,10 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
   const [processResult, setProcessResult] = useState(null);
   const [processLog, setProcessLog] = useState([]);
   const progressTimerRef = useRef(null);
+  // Lote longo segue no servidor: o modal pode ser fechado sem interromper
+  const [background, setBackground] = useState(false);
+  // O resultado chega pelo socket e pela resposta do POST: só o primeiro vale
+  const finishedRef = useRef(false);
 
   const startProgressTimer = () => {
     if (progressTimerRef.current) return;
@@ -210,6 +217,28 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
       clearInterval(progressTimerRef.current);
       progressTimerRef.current = null;
     }
+  };
+
+  const finishProcessing = (result) => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    stopProgressTimer();
+    setProcessing(false);
+    setBackground(false);
+    setProgress(100);
+    setProcessResult(result);
+    if (result.errors > 0) {
+      toast.warning(`Processamento concluído: ${result.success} com sucesso, ${result.errors} com erro.`);
+    } else {
+      toast.success(`Processamento concluído! ${result.success} tickets processados com sucesso.`);
+    }
+    setProcessLog((prev) => [
+      ...prev,
+      {
+        time: new Date().toLocaleTimeString(),
+        message: `Processamento concluído: ${result.success} sucesso, ${result.errors} erros`,
+      },
+    ]);
   };
 
   // Re-sincroniza filtros/seleção a cada abertura — useState só captura
@@ -267,21 +296,8 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
     };
 
     const handleComplete = (data) => {
-      console.log('[BulkProcess] Complete event received:', data);
       if (data.userId === user.id) {
-        console.log('[BulkProcess] Setting progress to 100% and processing to false');
-        stopProgressTimer();
-        setProcessing(false);
-        setProgress(100);
-        setProcessResult(data.result);
-        toast.success(`Processamento concluído! ${data.result.success} tickets processados com sucesso.`);
-        setProcessLog((prev) => [
-          ...prev,
-          {
-            time: new Date().toLocaleTimeString(),
-            message: `Processamento concluído: ${data.result.success} sucesso, ${data.result.errors} erros`,
-          },
-        ]);
+        finishProcessing(data.result);
       }
     };
 
@@ -449,13 +465,29 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
     return sorted;
   }, [tickets, sortConfig]);
 
+  // Conexões oficiais com tickets selecionados fora da janela de 24h.
+  // É só uma prévia para sugerir o template: quem decide é o backend, no envio.
+  const closedWindowConnections = React.useMemo(() => {
+    const byConnection = new Map();
+    tickets.forEach((ticket) => {
+      const connection = ticket.whatsapp;
+      if (!selectedTickets.includes(ticket.id) || connection?.channelType !== 'official') return;
+      const expiresAt = ticket.sessionWindowExpiresAt;
+      if (expiresAt && new Date(expiresAt) > new Date()) return;
+      const entry = byConnection.get(connection.id) || { id: connection.id, name: connection.name, count: 0 };
+      entry.count += 1;
+      byConnection.set(connection.id, entry);
+    });
+    return [...byConnection.values()];
+  }, [tickets, selectedTickets]);
+
   const handleProcess = async () => {
     if (selectedTickets.length === 0) {
       toast.warning('Selecione pelo menos um ticket');
       return;
     }
 
-    if (responseType === 'standard' && !responseMessage.trim()) {
+    if (responseType === 'manual' && !responseMessage.trim()) {
       toast.warning('Digite a mensagem de resposta');
       return;
     }
@@ -465,6 +497,8 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
       return;
     }
 
+    finishedRef.current = false;
+    setBackground(false);
     setProcessing(true);
     setProgress(5);
     setProcessLog([]);
@@ -475,7 +509,8 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
       const payload = {
         ticketIds: selectedTickets,
         responseType,
-        responseMessage: responseType === 'standard' ? responseMessage : undefined,
+        responseMessage: responseType === 'manual' ? responseMessage : undefined,
+        windowTemplates: responseType === 'manual' ? windowTemplates : undefined,
         aiAgentId: responseType === 'ai' ? aiAgentId : undefined,
         tagIds: selectedTags.map((t) => t.id),
         kanbanLaneId: kanbanLaneId !== "" ? Number(kanbanLaneId) : undefined,
@@ -494,38 +529,14 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
         },
       ]);
 
-      console.log('[BulkProcess] Enviando requisição POST...');
-      const response = await api.post('/tickets/bulk-process', payload);
-      console.log('[BulkProcess] POST concluído, resposta:', response.data);
+      const { data } = await api.post('/tickets/bulk-process', payload);
 
-      // Fallback: Se após 5 segundos não recebemos eventos socket, forçar conclusão
-      setTimeout(() => {
-        console.log('[BulkProcess] Timeout de 5s atingido, verificando estado...');
-        setProcessing((currentProcessing) => {
-          if (currentProcessing) {
-            console.log('[BulkProcess] Ainda processando após timeout, forçando conclusão via fallback');
-            stopProgressTimer();
-            setProgress(100);
-            setProcessResult({
-              success: selectedTickets.length,
-              errors: 0,
-              total: selectedTickets.length,
-              duration: 5000
-            });
-            setProcessLog((prev) => [
-              ...prev,
-              {
-                time: new Date().toLocaleTimeString(),
-                message: `Processamento concluído: ${selectedTickets.length} tickets processados (fallback)`,
-              },
-            ]);
-            toast.success(`Processamento concluído! ${selectedTickets.length} tickets processados.`);
-            return false;
-          }
-          return currentProcessing;
-        });
-      }, 5000);
-
+      if (data.background) {
+        // O resultado chega pelo evento bulk-process-complete
+        if (!finishedRef.current) setBackground(true);
+      } else {
+        finishProcessing(data);
+      }
     } catch (error) {
       console.error('Erro ao processar tickets:', error);
       toast.error('Erro ao processar tickets: ' + (error.response?.data?.error || error.message));
@@ -536,12 +547,18 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
   };
 
   const handleClose = () => {
+    if (processing && background) {
+      // Mantém o estado: o aviso de conclusão ainda chega com o modal fechado
+      onClose();
+      return;
+    }
     if (!processing) {
       onClose();
       // Reset states
       setSelectedTickets([]);
       setResponseType('none');
       setResponseMessage('');
+      setWindowTemplates({});
       stopProgressTimer();
       setProgress(0);
       setProcessResult(null);
@@ -560,7 +577,7 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
             size="small"
           />
         </Box>
-        <IconButton className={classes.closeButton} onClick={handleClose} disabled={processing}>
+        <IconButton className={classes.closeButton} onClick={handleClose} disabled={processing && !background}>
           <CloseIcon />
         </IconButton>
       </DialogTitle>
@@ -574,7 +591,11 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
             </Typography>
             <Box className={classes.progressText}>
               <Typography variant="body2">
-                {processing ? 'Aguarde enquanto processamos os tickets' : 'Todos os tickets foram processados'}
+                {!processing
+                  ? 'Todos os tickets foram processados'
+                  : background
+                    ? 'O envio é espaçado para proteger o número. Você pode fechar esta janela: avisaremos ao terminar.'
+                    : 'Aguarde enquanto processamos os tickets'}
               </Typography>
               <Typography variant="body2">{progress}%</Typography>
             </Box>
@@ -618,6 +639,23 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
                     size="small"
                   />
                 </Box>
+                {processResult.errors > 0 && (
+                  <List className={classes.logList} style={{ marginTop: 16 }}>
+                    {(processResult.details || [])
+                      .filter((detail) => !detail.success)
+                      .map((detail) => (
+                        <ListItem key={detail.ticketId} dense>
+                          <ListItemIcon>
+                            <ErrorIcon className={classes.errorIcon} />
+                          </ListItemIcon>
+                          <ListItemText
+                            primary={detail.contactName || `Ticket ${detail.ticketId}`}
+                            secondary={detail.error}
+                          />
+                        </ListItem>
+                      ))}
+                  </List>
+                )}
               </Box>
             )}
           </Box>
@@ -832,6 +870,20 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
                         />
                       )}
 
+                      {responseType === 'manual' &&
+                        closedWindowConnections.map((connection) => (
+                          <WindowTemplateSelect
+                            key={connection.id}
+                            whatsappId={connection.id}
+                            connectionName={connection.name}
+                            count={connection.count}
+                            value={windowTemplates[connection.id]}
+                            onChange={(template) =>
+                              setWindowTemplates((prev) => ({ ...prev, [connection.id]: template }))
+                            }
+                          />
+                        ))}
+
                       {responseType === 'ai' && (
                         <FormControl variant="outlined" fullWidth style={{ marginTop: 16 }}>
                           <InputLabel>Agente IA</InputLabel>
@@ -1005,8 +1057,8 @@ const BulkProcessTicketsModal = ({ open, onClose, initialFilters = {} }) => {
             Fechar
           </Button>
         ) : processing ? (
-          <Button onClick={handleClose} disabled>
-            Processando...
+          <Button onClick={handleClose} disabled={!background}>
+            {background ? 'Fechar e continuar em segundo plano' : 'Processando...'}
           </Button>
         ) : (
           <>

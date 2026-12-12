@@ -29,6 +29,7 @@ interface SendTemplateToContactParams {
   variablesConfig?: Record<string, any>;  // NOVO: mapeamento de variáveis
   statusTicket?: string;  // Status do ticket: "open", "pending", "closed"
   headerMediaFile?: Express.Multer.File;  // Mídia do header enviada no momento do envio
+  ticketId?: number;  // Registra o envio neste ticket, qualquer que seja o status
 }
 
 interface SendTemplateToContactResult {
@@ -47,7 +48,8 @@ const SendTemplateToContact = async ({
   components,
   variablesConfig,  // NOVO
   statusTicket = "open",  // Status padrão: open, mas pode ser "pending" ou "closed"
-  headerMediaFile
+  headerMediaFile,
+  ticketId
 }: SendTemplateToContactParams): Promise<SendTemplateToContactResult> => {
   try {
     logger.info(
@@ -241,7 +243,9 @@ const SendTemplateToContact = async ({
         contactId: contact.id,
         whatsappId,
         companyId,
-        status: { [Op.or]: ["open", "pending"] }
+        ...(ticketId
+          ? { id: ticketId }
+          : { status: { [Op.or]: ["open", "pending"] } })
       }
     });
 
