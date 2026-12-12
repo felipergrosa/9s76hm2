@@ -219,7 +219,7 @@ const BulkProcessTicketsService = async (
       {
         model: Whatsapp,
         as: "whatsapp",
-        attributes: ["id", "name", "status", "channelType"]
+        attributes: ["id", "name", "status", "channelType", "allowedTemplates"]
       }
     ]
   });

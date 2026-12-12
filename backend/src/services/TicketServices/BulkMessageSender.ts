@@ -2,6 +2,7 @@ import AppError from "../../errors/AppError";
 import formatBody from "../../helpers/Mustache";
 import Ticket from "../../models/Ticket";
 import EnsureOfficialSessionWindow from "../MetaServices/EnsureOfficialSessionWindow";
+import GetApprovedTemplates from "../MetaServices/GetApprovedTemplates";
 import SendTemplateToContact from "../MetaServices/SendTemplateToContact";
 import SendWhatsAppMessage from "../WbotServices/SendWhatsAppMessage";
 
@@ -44,6 +45,29 @@ export const createBulkMessageSender = ({
   const baileysChain = new Map<number, Promise<void>>();
   const offlineConnections = new Set<number>();
   const contacted = new Set<string>();
+  const templateChecks = new Map<number, Promise<boolean>>();
+
+  // allowedTemplates guarda IDs da Meta e a tela só filtra a lista: a regra do
+  // admin precisa valer aqui também. Uma consulta por conexão em cada lote.
+  const isTemplateAllowed = (ticket: Ticket, template: WindowTemplate) => {
+    const allowed = ticket.whatsapp?.allowedTemplates;
+    if (!Array.isArray(allowed) || allowed.length === 0) return Promise.resolve(true);
+
+    if (!templateChecks.has(ticket.whatsappId)) {
+      templateChecks.set(
+        ticket.whatsappId,
+        GetApprovedTemplates({ whatsappId: ticket.whatsappId, companyId }).then(list =>
+          list.some(
+            t =>
+              t.name === template.templateName &&
+              t.language === (template.languageCode || "pt_BR") &&
+              allowed.includes(t.id)
+          )
+        )
+      );
+    }
+    return templateChecks.get(ticket.whatsappId);
+  };
 
   // Renderiza antes do envio: o histórico do Baileys salva o body recebido, e
   // sem isso o chat mostraria "{{name}}" em vez do nome.
@@ -62,6 +86,10 @@ export const createBulkMessageSender = ({
         throw new AppError(
           "Fora da janela de 24h da API Oficial — selecione um template aprovado"
         );
+      }
+
+      if (!(await isTemplateAllowed(ticket, template))) {
+        throw new AppError("Template não permitido nesta conexão", 403);
       }
 
       await SendTemplateToContact({

@@ -10,12 +10,17 @@ jest.mock("../../MetaServices/SendTemplateToContact", () => ({
   __esModule: true,
   default: jest.fn()
 }));
+jest.mock("../../MetaServices/GetApprovedTemplates", () => ({
+  __esModule: true,
+  default: jest.fn()
+}));
 jest.mock("../../../models/Ticket", () => ({ __esModule: true, default: {} }));
 
 import AppError from "../../../errors/AppError";
 import SendWhatsAppMessage from "../../WbotServices/SendWhatsAppMessage";
 import EnsureOfficialSessionWindow from "../../MetaServices/EnsureOfficialSessionWindow";
 import SendTemplateToContact from "../../MetaServices/SendTemplateToContact";
+import GetApprovedTemplates from "../../MetaServices/GetApprovedTemplates";
 import { createBulkMessageSender } from "../BulkMessageSender";
 
 const sendText = SendWhatsAppMessage as jest.Mock;
@@ -108,6 +113,26 @@ describe("API Oficial", () => {
       userId: null
     });
     expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it("recusa no servidor template fora da lista permitida da conexão", async () => {
+    ensureWindow.mockRejectedValue(new AppError("janela"));
+    (GetApprovedTemplates as jest.Mock).mockResolvedValue([
+      { id: "10", name: "retorno", language: "pt_BR" },
+      { id: "20", name: "promo", language: "pt_BR" }
+    ]);
+    const whatsapp = { id: 1, channelType: "official", allowedTemplates: ["10"] };
+
+    const blocked = sender({ windowTemplates: { "1": { templateName: "promo" } } });
+    await expect(blocked(ticket(1, "official", { whatsapp }))).rejects.toMatchObject({
+      statusCode: 403
+    });
+    expect(sendTemplate).not.toHaveBeenCalled();
+
+    const allowed = sender({ windowTemplates: { "1": { templateName: "retorno" } } });
+    expect(await allowed(ticket(1, "official", { whatsapp }))).toBe("template");
+    expect(await allowed(ticket(2, "official", { whatsapp }))).toBe("template");
+    expect(GetApprovedTemplates).toHaveBeenCalledTimes(2); // uma por lote
   });
 
   it("falha real na checagem não vira envio de template pago", async () => {
